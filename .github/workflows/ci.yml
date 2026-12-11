@@ -48,6 +48,6 @@ jobs:
         run: |
           docker run --rm kubectl-mcp-server:ci --version
           ! docker run --rm kubectl-mcp-server:ci --transport http
-          docker run -d --name smoke -p 127.0.0.1:8000:8000 -e MCP_ALLOW_UNAUTHENTICATED=true kubectl-mcp-server:ci --transport http
+          docker run -d --name smoke --user 1000:1000 -p 127.0.0.1:8000:8000 -e MCP_ALLOW_UNAUTHENTICATED=true kubectl-mcp-server:ci --transport http
           for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8000/health && exit 0; sleep 1; done
           docker logs smoke; exit 1
