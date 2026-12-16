@@ -27,6 +27,11 @@ logger = logging.getLogger("mcp-server")
 
 # DNS-1123 subdomain regex for node name validation
 _DNS_1123_PATTERN = re.compile(r'^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$')
+_NAMESPACE_PATTERN = re.compile(r'[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?')
+
+
+def _valid_context_name(name: str) -> bool:
+    return bool(name) and not name.lstrip().startswith("-") and "\x00" not in name
 
 
 def _validate_node_name(name: str) -> tuple:
@@ -181,9 +186,11 @@ def register_cluster_tools(server: "FastMCP", non_destructive: bool):
         operations without changing default, use the 'context' parameter on
         individual tools instead.
         """
+        if not _valid_context_name(context_name):
+            return {"success": False, "error": "Invalid context name"}
         try:
             result = subprocess.run(
-                ["kubectl", "config", "use-context", context_name],
+                ["kubectl", "config", "use-context", "--", context_name],
                 capture_output=True, text=True, timeout=10
             )
             if result.returncode == 0:
@@ -212,13 +219,16 @@ def register_cluster_tools(server: "FastMCP", non_destructive: bool):
             namespace: Namespace to set as default
             context_name: Context to modify (uses current context if not specified)
         """
+        if namespace and not _NAMESPACE_PATTERN.fullmatch(namespace):
+            return {"success": False, "error": "Namespace must be a valid DNS label or empty"}
+        if context_name and not _valid_context_name(context_name):
+            return {"success": False, "error": "Invalid context name"}
         try:
-            cmd = ["kubectl", "config", "set-context"]
+            cmd = ["kubectl", "config", "set-context", "--namespace", namespace]
             if context_name:
-                cmd.append(context_name)
+                cmd.extend(["--", context_name])
             else:
                 cmd.append("--current")
-            cmd.extend(["--namespace", namespace])
 
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
             if result.returncode == 0:
