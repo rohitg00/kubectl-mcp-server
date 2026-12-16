@@ -29,7 +29,9 @@ setup(
         "stateless",
     ],
     install_requires=[
-        "fastmcp>=4.1,<5",
+        "fastmcp>=4.1.8,<5; python_version < '3.11'",
+        "fastmcp>=4.2.10,<5; python_version >= '3.11'",
+        "mcp>=2.3.0,<3",
         "pydantic>=2.12",
         "fastapi>=0.100.0",
         "uvicorn>=0.22.0",

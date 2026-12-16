@@ -9,8 +9,8 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 FROM python:3.13-slim AS tools
 ARG TARGETARCH
-ARG KUBECTL_VERSION=v1.37.1
-ARG HELM_VERSION=v3.22.1
+ARG KUBECTL_VERSION=v1.37.4
+ARG HELM_VERSION=v3.22.2
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
