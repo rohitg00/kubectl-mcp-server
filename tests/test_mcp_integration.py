@@ -2,8 +2,29 @@
 
 import pytest
 import os
+import sys
 import tempfile
 from unittest.mock import patch, MagicMock
+
+from fastmcp import Client
+from fastmcp.client.transports import StdioTransport
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode,version", [("auto", "2026-07-28"), ("legacy", "2025-11-25")]
+)
+async def test_stdio_protocol_negotiation(mode, version):
+    transport = StdioTransport(
+        sys.executable,
+        ["-m", "kubectl_mcp_tool", "--transport", "stdio"],
+        keep_alive=False,
+    )
+    client = Client(transport, mode=mode, timeout=10, init_timeout=10)
+    async with client:
+        assert client.protocol_version == version
+        tools = await client.list_tools()
+        assert "kubectl_get" in {tool.name for tool in tools}
 
 
 class TestMCPServerIntegration:
