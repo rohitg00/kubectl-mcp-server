@@ -5,11 +5,13 @@ import subprocess
 from unittest.mock import patch
 
 import pytest
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 
 from kubectl_mcp_tool.mcp_server import MCPServer
 from kubectl_mcp_tool.safety import SafetyMode, set_safety_mode
 from kubectl_mcp_tool.toolsets import DEFAULT_TOOLSETS, TOOL_TOOLSET, TOOLSETS, _BY_TOOLSET, resolve_toolsets
+from kubectl_mcp_tool.tools.cluster import register_cluster_tools
+from kubectl_mcp_tool.tools.helm import register_helm_tools
 
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent.parent / "kubectl_mcp_tool" / "tools"
 DEFAULT_TOOLS = {t for ts in DEFAULT_TOOLSETS for t in _BY_TOOLSET[ts]}
@@ -171,9 +173,9 @@ class TestCoreTools:
 
 class TestHelmTools:
     def run_helm(self, name, args, stdout="[]"):
-        server = make_server(toolsets="default,helm_dev")
         with patch("kubectl_mcp_tool.mcp_server.MCPServer._check_helm_availability", return_value=True), \
                 patch("kubectl_mcp_tool.tools.helm.subprocess.run", return_value=ok(stdout)) as run:
+            server = make_server(toolsets="default,helm_dev")
             result = call(server, name, args)
         return result, run.call_args[0][0] if run.called else None
 
@@ -196,4 +198,67 @@ class TestHelmTools:
 
     def test_helm_show(self):
         _, cmd = self.run_helm("helm_show", {"chart": "bitnami/nginx", "what": "readme", "version": "1.2.3"})
-        assert cmd == ["helm", "show", "readme", "bitnami/nginx", "--version", "1.2.3"]
+        assert cmd == ["helm", "show", "readme", "--version", "1.2.3", "--", "bitnami/nginx"]
+
+    def test_helm_show_local_chart_with_spaces(self):
+        _, cmd = self.run_helm("helm_show", {"chart": "./local charts/nginx", "jsonpath": "{.image}"})
+        assert cmd == ["helm", "show", "values", "--jsonpath", "{.image}", "--", "./local charts/nginx"]
+
+    def test_helm_search_repo(self):
+        _, cmd = self.run_helm("helm_search_repo", {
+            "keyword": "nginx|redis", "regexp": True, "versions": True, "version": ">=1.2.3",
+        })
+        assert cmd == ["helm", "search", "repo", "--output", "json", "--max-col-width", "0",
+                       "--regexp", "--versions", "--version", ">=1.2.3", "--", "nginx|redis"]
+
+    def test_helm_search_hub(self):
+        _, cmd = self.run_helm("helm_search_hub", {"keyword": "ingress controller"})
+        assert cmd == ["helm", "search", "hub", "--output", "json", "--max-col-width", "0",
+                       "--list-repo-url", "--", "ingress controller"]
+
+    @pytest.mark.parametrize("url", ["https://charts.example.test/team", "s3://charts/team"])
+    def test_helm_repo_add(self, url):
+        _, cmd = self.run_helm("helm_repo_add", {
+            "name": "example", "url": url, "username": "test-user", "password": "-test-value",
+            "force_update": True, "pass_credentials": True,
+        })
+        assert cmd == ["helm", "repo", "add", "--username", "test-user", "--password", "-test-value",
+                       "--force-update", "--pass-credentials", "--", "example", url]
+
+
+class TestContextCommands:
+    @pytest.mark.parametrize(("name", "args", "expected"), [
+        ("switch_context", {"context_name": "arn:aws:eks:region:123:cluster/dev"},
+         ["kubectl", "config", "use-context", "--", "arn:aws:eks:region:123:cluster/dev"]),
+        ("set_namespace_for_context", {"namespace": "dev-apps", "context_name": "team/dev"},
+         ["kubectl", "config", "set-context", "--namespace", "dev-apps", "--", "team/dev"]),
+        ("set_namespace_for_context", {"namespace": ""},
+         ["kubectl", "config", "set-context", "--namespace", "", "--current"]),
+    ])
+    def test_context_command(self, name, args, expected):
+        server = make_server(toolsets="multicluster")
+        with patch("kubectl_mcp_tool.tools.cluster.subprocess.run", return_value=ok()) as run:
+            assert call(server, name, args).structured_content["success"] is True
+        assert run.call_args[0][0] == expected
+
+
+@pytest.mark.parametrize(("name", "args", "error"), [
+    ("switch_context", {"context_name": "-"}, "Invalid context name"),
+    ("set_namespace_for_context", {"namespace": "dev", "context_name": "-"}, "Invalid context name"),
+    ("set_namespace_for_context", {"namespace": "Invalid_Name"}, "Namespace must be a valid DNS label or empty"),
+    ("helm_show", {"chart": "-"}, "Invalid chart reference"),
+    ("helm_search_repo", {"keyword": "-"}, "Invalid search keyword"),
+    ("helm_search_hub", {"keyword": "-"}, "Invalid search keyword"),
+    ("helm_repo_add", {"name": "-", "url": "https://example.test"}, "Invalid Helm repository name"),
+    ("helm_repo_add", {"name": "invalid/repo", "url": "https://example.test"}, "Invalid Helm repository name"),
+    ("helm_repo_add", {"name": "example", "url": "-"}, "Invalid Helm repository URL"),
+    ("helm_repo_add", {"name": "example", "url": "https://"}, "Invalid Helm repository URL"),
+])
+def test_positional_validation_without_guard_middleware(name, args, error):
+    server = FastMCP("test")
+    register_cluster_tools(server, False)
+    register_helm_tools(server, False, lambda: True)
+    with patch("subprocess.run") as run:
+        result = asyncio.run(server.call_tool(name, args))
+    assert result.structured_content == {"success": False, "error": error}
+    run.assert_not_called()

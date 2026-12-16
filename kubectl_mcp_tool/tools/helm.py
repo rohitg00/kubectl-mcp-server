@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import yaml
 from mcp.types import ToolAnnotations
@@ -16,6 +17,22 @@ logger = logging.getLogger("mcp-server")
 
 HELM_GET_SUBCOMMANDS = ("values", "manifest", "notes", "hooks", "all")
 HELM_SHOW_SUBCOMMANDS = ("values", "chart", "readme", "crds", "all")
+
+
+def _valid_helm_operand(value: str) -> bool:
+    return not value.lstrip().startswith("-") and "\x00" not in value
+
+
+def _valid_helm_repo_url(url: str) -> bool:
+    if not _valid_helm_operand(url) or any(char.isspace() for char in url):
+        return False
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme in ("http", "https"):
+            return bool(parsed.hostname)
+        return bool(parsed.scheme and (parsed.netloc or parsed.path.startswith("/")))
+    except ValueError:
+        return False
 
 
 def _get_helm_context_args(context: str) -> List[str]:
@@ -519,15 +536,18 @@ def register_helm_tools(
         """
         if what not in HELM_SHOW_SUBCOMMANDS:
             return {"success": False, "error": f"what must be one of {', '.join(HELM_SHOW_SUBCOMMANDS)}"}
+        if not chart.strip() or not _valid_helm_operand(chart):
+            return {"success": False, "error": "Invalid chart reference"}
         if not check_helm_fn():
             return {"success": False, "error": "Helm is not available on this system"}
-        cmd = ["helm", "show", what, chart]
+        cmd = ["helm", "show", what]
         if repo:
             cmd += ["--repo", repo]
         if version:
             cmd += ["--version", version]
         if jsonpath and what == "values":
             cmd += ["--jsonpath", jsonpath]
+        cmd += ["--", chart]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         except Exception as e:
@@ -561,11 +581,13 @@ def register_helm_tools(
             version: Version constraint (e.g., '>1.0.0')
             max_results: Maximum number of results
         """
+        if not _valid_helm_operand(keyword):
+            return {"success": False, "error": "Invalid search keyword"}
         if not check_helm_fn():
             return {"success": False, "error": "Helm is not available on this system"}
 
         try:
-            cmd = ["helm", "search", "repo", keyword, "--output", "json", "--max-col-width", "0"]
+            cmd = ["helm", "search", "repo", "--output", "json", "--max-col-width", "0"]
 
             if regexp:
                 cmd.append("--regexp")
@@ -573,6 +595,7 @@ def register_helm_tools(
                 cmd.append("--versions")
             if version:
                 cmd.extend(["--version", version])
+            cmd.extend(["--", keyword])
 
             logger.debug(f"Running command: {' '.join(cmd)}")
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -611,14 +634,17 @@ def register_helm_tools(
             max_results: Maximum number of results
             list_repo_url: Show repository URL for each chart
         """
+        if not _valid_helm_operand(keyword):
+            return {"success": False, "error": "Invalid search keyword"}
         if not check_helm_fn():
             return {"success": False, "error": "Helm is not available on this system"}
 
         try:
-            cmd = ["helm", "search", "hub", keyword, "--output", "json", "--max-col-width", "0"]
+            cmd = ["helm", "search", "hub", "--output", "json", "--max-col-width", "0"]
 
             if list_repo_url:
                 cmd.append("--list-repo-url")
+            cmd.extend(["--", keyword])
 
             logger.debug(f"Running command: {' '.join(cmd)}")
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -699,11 +725,15 @@ def register_helm_tools(
             force_update: Replace existing repo with same name
             pass_credentials: Pass credentials to all domains
         """
+        if not name.strip() or not _valid_helm_operand(name) or "/" in name:
+            return {"success": False, "error": "Invalid Helm repository name"}
+        if not _valid_helm_repo_url(url):
+            return {"success": False, "error": "Invalid Helm repository URL"}
         if not check_helm_fn():
             return {"success": False, "error": "Helm is not available on this system"}
 
         try:
-            cmd = ["helm", "repo", "add", name, url]
+            cmd = ["helm", "repo", "add"]
 
             if username:
                 cmd.extend(["--username", username])
@@ -713,8 +743,9 @@ def register_helm_tools(
                 cmd.append("--force-update")
             if pass_credentials:
                 cmd.append("--pass-credentials")
+            cmd.extend(["--", name, url])
 
-            logger.debug(f"Running command: {' '.join(cmd[:4])}...")
+            logger.debug("Running helm repo add")
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
 
             if result.returncode == 0:
