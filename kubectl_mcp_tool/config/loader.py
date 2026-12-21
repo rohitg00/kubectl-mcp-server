@@ -38,6 +38,8 @@ except ImportError:
 
 # Global config instance
 _config: Optional[Config] = None
+_config_file: Optional[Union[str, Path]] = None
+_config_skip_env: bool = False
 _config_callbacks: List[Callable[[Config], None]] = []
 
 
@@ -136,6 +138,13 @@ def _apply_env_overrides(config_dict: Dict[str, Any]) -> Dict[str, Any]:
         "MCP_LOG_LEVEL": ("server", "log_level"),
         # Safety settings
         "MCP_SAFETY_MODE": ("safety", "mode"),
+        # Comma-separated; empty string opts out of the default blocklist.
+        "MCP_BLOCKED_NAMESPACES": (
+            "safety",
+            "blocked_namespaces",
+            lambda x: [ns.strip() for ns in x.split(",") if ns.strip()],
+        ),
+        "MCP_MAX_DELETE_COUNT": ("safety", "max_delete_count", int),
         # Metrics settings
         "MCP_METRICS_ENABLED": ("metrics", "enabled", lambda x: x.lower() in ("true", "1", "yes")),
         "MCP_TRACING_ENABLED": ("metrics", "tracing_enabled", lambda x: x.lower() in ("true", "1", "yes")),
@@ -221,7 +230,9 @@ def load_config(
     Returns:
         Loaded Config instance
     """
-    global _config
+    global _config, _config_file, _config_skip_env
+    _config_file = config_file
+    _config_skip_env = skip_env
 
     config_dict: Dict[str, Any] = {}
     paths = get_config_paths()
@@ -303,7 +314,7 @@ def reload_config() -> Config:
     old_config = _config
 
     try:
-        _config = load_config()
+        _config = load_config(_config_file, skip_env=_config_skip_env)
         logger.info("Configuration reloaded successfully")
 
         # Notify callbacks
