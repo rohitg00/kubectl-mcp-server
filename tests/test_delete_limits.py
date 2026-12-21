@@ -191,3 +191,66 @@ class TestSafetyConfigValidation:
         with patch.dict(os.environ, {"MCP_BLOCKED_NAMESPACES": ""}):
             result = _apply_env_overrides({})
         assert result["safety"]["blocked_namespaces"] == []
+
+
+class TestBotReviewFixes:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ns", ["", None, "  "])
+    async def test_explicit_empty_namespace_rejected(self, ns):
+        tools = _operations_tools()
+        with patch("kubectl_mcp_tool.tools.operations.subprocess.run") as run:
+            result = await tools["delete_resource"]("deployment", "web", namespace=ns)
+        assert result["success"] is False
+        run.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "rtype,name",
+        [("deployment,namespace", "web,kube-system"),
+         ("namespace/kube-system", "x"),
+         ("deployment", "namespace/kube-system")],
+    )
+    async def test_mixed_or_qualified_cannot_bypass(self, rtype, name):
+        tools = _operations_tools()
+        with patch("kubectl_mcp_tool.tools.operations.subprocess.run") as run:
+            result = await tools["delete_resource"](rtype, name, namespace="default")
+        assert result["success"] is False
+        run.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_recheck_after_confirmation(self):
+        async def tighten(*a, **k):
+            set_delete_limits(["default"], 10)
+            return None
+        with patch("kubectl_mcp_tool.elicit.confirm_destructive", side_effect=tighten), patch(
+            "kubectl_mcp_tool.tools.operations.subprocess.run"
+        ) as run:
+            result = await _operations_tools()["delete_resource"]("deployment", "web", namespace="default")
+        assert result["success"] is False
+        run.assert_not_called()
+
+    def test_reload_keeps_custom_config(self, tmp_path):
+        from kubectl_mcp_tool.config import loader
+        cfg = tmp_path / "c.toml"
+        cfg.write_text('[safety]\nblocked_namespaces = ["prod"]\nmax_delete_count = 3\n')
+        loader.load_config(cfg, skip_env=True)
+        reloaded = loader.reload_config()
+        assert reloaded.safety.blocked_namespaces == ["prod"]
+        assert reloaded.safety.max_delete_count == 3
+
+    @pytest.mark.asyncio
+    async def test_cleanup_failure_not_counted(self):
+        from kubectl_mcp_tool.tools.pods import register_pod_tools
+        set_delete_limits([], 1)
+        server = FakeServer(); register_pod_tools(server, non_destructive=False)
+        items = [{"metadata": {"name": f"p{i}", "namespace": "default"}, "status": {"reason": "Evicted"}} for i in range(2)]
+        outcomes = iter([1, 0])
+        def fake_run(cmd, **kwargs):
+            if cmd[1:3] == ["get", "pods"]:
+                return MagicMock(returncode=0, stdout=json.dumps({"items": items}), stderr="")
+            return MagicMock(returncode=next(outcomes), stdout="", stderr="boom")
+        with patch("kubectl_mcp_tool.tools.pods.subprocess.run", side_effect=fake_run):
+            result = await server.tools["cleanup_pods"]()
+        assert result["deleted_count"] == 1
+        assert result["deleted_pods"] == ["default/p1"]
+        assert result["failed_count"] == 1

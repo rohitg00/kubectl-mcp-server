@@ -38,6 +38,8 @@ except ImportError:
 
 # Global config instance
 _config: Optional[Config] = None
+_config_file: Optional[Union[str, Path]] = None
+_config_skip_env: bool = False
 _config_callbacks: List[Callable[[Config], None]] = []
 
 
@@ -228,7 +230,9 @@ def load_config(
     Returns:
         Loaded Config instance
     """
-    global _config
+    global _config, _config_file, _config_skip_env
+    _config_file = config_file
+    _config_skip_env = skip_env
 
     config_dict: Dict[str, Any] = {}
     paths = get_config_paths()
@@ -310,7 +314,7 @@ def reload_config() -> Config:
     old_config = _config
 
     try:
-        _config = load_config()
+        _config = load_config(_config_file, skip_env=_config_skip_env)
         logger.info("Configuration reloaded successfully")
 
         # Notify callbacks

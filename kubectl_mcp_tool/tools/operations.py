@@ -335,27 +335,35 @@ def register_operations_tools(server: "FastMCP", non_destructive: bool):
             namespace: Target namespace
             context: Kubernetes context to use (optional, uses current context if not specified)
         """
-        namespace = namespace or "default"
-        # Operator delete limits first (#101): a blocked namespace must not
-        # reach the confirmation prompt, let alone kubectl. Deleting a
-        # blocked namespace itself (resource_type=namespace) counts too,
-        # as do comma-separated types/names toward max_delete_count.
-        kind = resource_type.split("/")[0].split(".")[0].lower()
-        names = [n for n in name.split(",") if n.strip()]
-        type_count = len([t for t in resource_type.split(",") if t.strip()])
-        count = max(1, type_count * max(1, len(names)))
-        targets = (
-            [n.strip() for n in names]
-            if kind in {"namespace", "namespaces", "ns"} and names
-            else [namespace]
-        )
-        for target_ns in targets:
-            limit_blocked = check_delete_allowed(target_ns, count=count)
-            if limit_blocked:
-                return limit_blocked
+        if not namespace or not namespace.strip():
+            return {"success": False, "error": "namespace must not be empty"}
+        namespace = namespace.strip()
+        # Reject kind/name qualified forms: they would let a Namespace
+        # object hide behind another kind and skip the blocked check.
+        if "/" in resource_type or "/" in name:
+            return {"success": False, "error": "qualified kind/name form is not supported; pass resource_type and name separately"}
+        types = [t.strip() for t in resource_type.split(",") if t.strip()]
+        names = [n.strip() for n in name.split(",") if n.strip()]
+        count = max(1, len(types) * max(1, len(names)))
+        targets = [namespace]
+        if any(t.split(".")[0].lower() in {"namespace", "namespaces", "ns"} for t in types):
+            targets += names
+        def _check_limits():
+            for target_ns in targets:
+                blocked = check_delete_allowed(target_ns, count=count)
+                if blocked:
+                    return blocked
+            return None
+        limit_blocked = _check_limits()
+        if limit_blocked:
+            return limit_blocked
         blocked = await confirm_destructive(ctx, "Delete resource", f"{resource_type}/{name}", namespace)
         if blocked:
             return blocked
+        # Policy may have tightened while waiting for confirmation.
+        limit_blocked = _check_limits()
+        if limit_blocked:
+            return limit_blocked
         try:
             cmd = ["kubectl"] + _get_kubectl_context_args(context) + ["delete", resource_type, name, "-n", namespace]
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
