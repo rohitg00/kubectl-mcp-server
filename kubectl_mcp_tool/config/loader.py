@@ -136,6 +136,13 @@ def _apply_env_overrides(config_dict: Dict[str, Any]) -> Dict[str, Any]:
         "MCP_LOG_LEVEL": ("server", "log_level"),
         # Safety settings
         "MCP_SAFETY_MODE": ("safety", "mode"),
+        # Comma-separated; empty string opts out of the default blocklist.
+        "MCP_BLOCKED_NAMESPACES": (
+            "safety",
+            "blocked_namespaces",
+            lambda x: [ns.strip() for ns in x.split(",") if ns.strip()],
+        ),
+        "MCP_MAX_DELETE_COUNT": ("safety", "max_delete_count", int),
         # Metrics settings
         "MCP_METRICS_ENABLED": ("metrics", "enabled", lambda x: x.lower() in ("true", "1", "yes")),
         "MCP_TRACING_ENABLED": ("metrics", "tracing_enabled", lambda x: x.lower() in ("true", "1", "yes")),

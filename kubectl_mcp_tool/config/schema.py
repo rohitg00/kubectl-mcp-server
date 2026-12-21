@@ -52,10 +52,23 @@ class SafetyConfig:
     blocked_namespaces: List[str] = field(default_factory=lambda: ["kube-system", "kube-public"])
 
     def __post_init__(self):
-        """Validate safety mode."""
+        """Validate safety mode and delete limits."""
         self.mode = str(self.mode).lower()
         if self.mode not in VALID_SAFETY_MODES:
             raise ValueError(f"Invalid safety mode: {self.mode}. Must be one of {sorted(VALID_SAFETY_MODES)}")
+        if isinstance(self.max_delete_count, bool) or not isinstance(self.max_delete_count, int) or self.max_delete_count < 0:
+            raise ValueError(
+                f"Invalid max_delete_count: {self.max_delete_count!r}. "
+                "Must be a non-negative integer (0 blocks every delete)"
+            )
+        if not isinstance(self.blocked_namespaces, (list, tuple)) or not all(
+            isinstance(ns, str) and ns.strip() for ns in self.blocked_namespaces
+        ):
+            raise ValueError(
+                f"Invalid blocked_namespaces: {self.blocked_namespaces!r}. "
+                "Must be a list of namespace names ([] opts out)"
+            )
+        self.blocked_namespaces = [ns.strip() for ns in self.blocked_namespaces]
 
 
 @dataclass

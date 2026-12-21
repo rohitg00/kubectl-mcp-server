@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 from mcp.types import ToolAnnotations
 
 from kubectl_mcp_tool.k8s_config import get_k8s_client, _get_kubectl_context_args
+from kubectl_mcp_tool.safety import check_delete_allowed, get_max_delete_count
 from kubectl_mcp_tool.schemas import (
     CheckPodHealthResponse,
 )
@@ -143,6 +144,12 @@ def register_pod_tools(
             states: List of states to clean up (default: Evicted, Error, Completed, ContainerStatusUnknown)
             context: Kubernetes context to use (uses current context if not specified)
         """
+        # Explicitly targeting a blocked namespace is refused outright;
+        # an all-namespaces sweep skips blocked namespaces below (#101).
+        if namespace:
+            limit_blocked = check_delete_allowed(namespace)
+            if limit_blocked:
+                return limit_blocked
         blocked = await confirm_destructive(ctx, "Cleanup pods", namespace or "all namespaces", namespace or "default")
         if blocked:
             return blocked
@@ -165,6 +172,12 @@ def register_pod_tools(
                                 if pod.get("status", {}).get("reason") == "Evicted":
                                     pod_name = pod["metadata"]["name"]
                                     pod_ns = pod["metadata"]["namespace"]
+                                    # Skip blocked namespaces and stop at
+                                    # max_delete_count for the whole sweep.
+                                    if check_delete_allowed(pod_ns):
+                                        continue
+                                    if len(deleted_pods) >= get_max_delete_count():
+                                        break
                                     del_cmd = ["kubectl"] + ctx_args + ["delete", "pod", pod_name, "-n", pod_ns]
                                     subprocess.run(del_cmd, capture_output=True, timeout=10)
                                     deleted_pods.append(f"{pod_ns}/{pod_name}")

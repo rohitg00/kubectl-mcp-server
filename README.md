@@ -628,6 +628,8 @@ kubectl-mcp-server --transport sse --port 8000
 |----------|-------------|---------|
 | `MCP_SAFETY_MODE` | `read-only`, `disable-destructive`, `confirm`, `normal` (invalid values stop startup) | `normal` |
 | `MCP_MASK_SECRETS` | Redact Secret values, bearer tokens and JWTs from tool output | `true` |
+| `MCP_BLOCKED_NAMESPACES` | Comma-separated namespaces where deletes are refused in every safety mode (empty opts out) | `kube-system,kube-public` |
+| `MCP_MAX_DELETE_COUNT` | Maximum resources one delete call / pod cleanup may remove (`0` blocks every delete) | `10` |
 | `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | Comma-separated Host / Origin allowlists for HTTP | loopback |
 | `MCP_REQUEST_STATE_KEY` | >= 32 byte key shared by replicas so confirmation rounds can land on any replica | per-process |
 
@@ -650,6 +652,7 @@ kubectl-mcp-server --transport http --port 8000
 
 - **Network exposure fails closed.** HTTP binds `127.0.0.1` by default. Binding any other address requires OAuth or `--allow-unauthenticated`; the Helm chart refuses to render without one of the two.
 - **Read-only mode hides write tools.** With `--read-only` (or `MCP_SAFETY_MODE=read-only`) every tool whose `readOnlyHint` is false is removed from `tools/list` and rejected if called.
+- **Delete limits are enforced.** `safety.blocked_namespaces` (default `kube-system`, `kube-public`) and `safety.max_delete_count` (default `10`) refuse deletes in every safety mode, including deleting a blocked namespace itself; set `blocked_namespaces = []` (or `MCP_BLOCKED_NAMESPACES=`) to opt out.
 - **Confirmation works on the stateless protocol.** `--confirm-destructive` returns an MRTR `InputRequiredResult` to 2026-07-28 clients and falls back to elicitation for older ones. The approval is bound to the exact operation.
 - **Secrets are redacted.** Secret `data`, `stringData`, the `last-applied-configuration` annotation, bearer tokens and JWTs are replaced with `[REDACTED]` in every tool result.
 - **No flag injection.** Identifier arguments (`name`, `namespace`, `chart`, `context`, label keys, ...) that start with `-` are rejected before any CLI runs, so `name="--server=https://attacker"` never reaches kubectl or helm. `kubectl_generic` only runs read verbs and blocks credential, connection and raw-output flags.

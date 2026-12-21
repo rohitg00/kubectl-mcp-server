@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from mcp.types import ToolAnnotations
 
 from kubectl_mcp_tool.k8s_config import _get_kubectl_context_args
+from kubectl_mcp_tool.safety import check_delete_allowed
 from kubectl_mcp_tool.utils.helpers import secret_masking_enabled
 
 logger = logging.getLogger("mcp-server")
@@ -334,6 +335,24 @@ def register_operations_tools(server: "FastMCP", non_destructive: bool):
             namespace: Target namespace
             context: Kubernetes context to use (optional, uses current context if not specified)
         """
+        namespace = namespace or "default"
+        # Operator delete limits first (#101): a blocked namespace must not
+        # reach the confirmation prompt, let alone kubectl. Deleting a
+        # blocked namespace itself (resource_type=namespace) counts too,
+        # as do comma-separated types/names toward max_delete_count.
+        kind = resource_type.split("/")[0].split(".")[0].lower()
+        names = [n for n in name.split(",") if n.strip()]
+        type_count = len([t for t in resource_type.split(",") if t.strip()])
+        count = max(1, type_count * max(1, len(names)))
+        targets = (
+            [n.strip() for n in names]
+            if kind in {"namespace", "namespaces", "ns"} and names
+            else [namespace]
+        )
+        for target_ns in targets:
+            limit_blocked = check_delete_allowed(target_ns, count=count)
+            if limit_blocked:
+                return limit_blocked
         blocked = await confirm_destructive(ctx, "Delete resource", f"{resource_type}/{name}", namespace)
         if blocked:
             return blocked

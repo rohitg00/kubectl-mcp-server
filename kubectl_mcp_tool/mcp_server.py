@@ -31,7 +31,7 @@ from kubectl_mcp_tool.observability import (
 )
 from kubectl_mcp_tool.prompts import register_prompts
 from kubectl_mcp_tool.resources import register_resources
-from kubectl_mcp_tool.safety import SafetyMode, get_mode_info, get_safety_mode, set_safety_mode
+from kubectl_mcp_tool.safety import SafetyMode, get_mode_info, get_safety_mode, set_delete_limits, set_safety_mode
 from kubectl_mcp_tool.toolsets import DEFAULT_TOOLSETS, TOOL_TOOLSET, ToolsetServer, build_instructions, resolve_toolsets
 from kubectl_mcp_tool.tools import (
     register_backup_tools,
@@ -221,6 +221,13 @@ class MCPServer:
             configured = str(getattr(getattr(self.config, "safety", None), "mode", "normal")).lower()
             mode = SAFETY_MODE_ALIASES.get(configured, SafetyMode.NORMAL)
         set_safety_mode(mode)
+        # Delete limits are operator policy in every mode (#101); applied
+        # here so SIGHUP reload (_on_config_reload) refreshes them too.
+        safety_cfg = getattr(self.config, "safety", None)
+        set_delete_limits(
+            getattr(safety_cfg, "blocked_namespaces", None),
+            getattr(safety_cfg, "max_delete_count", None),
+        )
 
     def _init_observability(self) -> None:
         metrics = getattr(self.config, "metrics", None)
