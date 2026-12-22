@@ -98,6 +98,30 @@ class TestSecretRedaction:
     def test_kind_match_is_case_insensitive(self):
         assert redact_secrets({"kind": "secret", "data": {"k": "dg=="}})["data"] == {"k": REDACTED}
 
+    def test_secret_list_over_output_limit_is_redacted_before_truncation(self, monkeypatch):
+        # Regression for #103: run_kubectl used to slice output to 60,000 chars
+        # before the middleware redacted it, so the slice was unparseable JSON
+        # and every Secret value in it leaked unredacted.
+        from kubectl_mcp_tool.tools import kubectl as kubectl_tool
+
+        monkeypatch.delenv("MCP_MASK_SECRETS", raising=False)
+        items = [
+            {"kind": "Secret", "apiVersion": "v1",
+             "metadata": {"name": f"s{i}", "namespace": "default"},
+             "data": {"password": f"c2VjcmV0LXZhbHVl-{i:04d}"}}
+            for i in range(400)
+        ]
+        full = json.dumps({"kind": "SecretList", "apiVersion": "v1", "items": items}, indent=2)
+        assert len(full) > kubectl_tool.MAX_OUTPUT_CHARS
+        with patch.object(kubectl_tool, "_run_kubectl", return_value={"success": True, "output": full}):
+            resp = kubectl_tool.run_kubectl(["get", "secrets", "--all-namespaces", "-o", "json"])
+        assert resp["truncated"] is True
+        assert len(resp["output"]) <= kubectl_tool.MAX_OUTPUT_CHARS
+        assert "c2VjcmV0LXZhbHVl-" not in resp["output"]
+        assert REDACTED in resp["output"]
+        # The middleware pass over the truncated result must not resurrect anything.
+        assert "c2VjcmV0LXZhbHVl-" not in mask_secrets(resp["output"])
+
     def test_tokens_are_masked(self):
         jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06YWRtaW4ifQ.c2lnbmF0dXJl"
         assert jwt not in mask_secrets(f"token: {jwt}")

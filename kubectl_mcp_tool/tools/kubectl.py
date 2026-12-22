@@ -9,6 +9,7 @@ from mcp.types import ToolAnnotations
 from kubectl_mcp_tool.crd_detector import detect_crds
 from kubectl_mcp_tool.tools.utils import run_kubectl as _run_kubectl
 from kubectl_mcp_tool.toolsets import CRD_GROUP_TOOLSET, DEFAULT_TOOLSETS, TOOLSETS
+from kubectl_mcp_tool.utils.helpers import mask_secrets, secret_masking_enabled
 
 MAX_OUTPUT_CHARS = 60_000
 OUTPUT_FORMATS = {"table", "wide", "name", "yaml", "json"}
@@ -24,6 +25,12 @@ def run_kubectl(args: List[str], context: str = "", timeout: int = 60) -> Dict[s
     if not result["success"]:
         return {"success": False, "error": result["error"].strip() or "kubectl failed"}
     output = result["output"]
+    if len(output) > MAX_OUTPUT_CHARS and secret_masking_enabled():
+        # Redact before truncating (#103): slicing first leaves unparseable
+        # JSON/YAML that the middleware redactor cannot recognise as a Secret
+        # document, so the values in the slice would leak unredacted. Output
+        # within the limit is left for the middleware pass, as before.
+        output = mask_secrets(output)
     response: Dict[str, Any] = {"success": True, "context": context or "current", "output": output[:MAX_OUTPUT_CHARS]}
     if len(output) > MAX_OUTPUT_CHARS:
         response.update(truncated=True, hint="Output truncated; narrow with name, namespace, label_selector or field_selector")
