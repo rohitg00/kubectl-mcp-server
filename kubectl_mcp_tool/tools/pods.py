@@ -32,7 +32,7 @@ def register_pod_tools(
         non_destructive: If True, block destructive operations
     """
     from fastmcp import Context
-    from kubectl_mcp_tool.elicit import confirm_destructive, confirm_write
+    from kubectl_mcp_tool.elicit import confirm_destructive, confirm_write, prompt_context
 
     @server.tool(
         output_schema=CheckPodHealthResponse.model_json_schema(),
@@ -230,8 +230,12 @@ def register_pod_tools(
             operation += f" with args {json.dumps(args)}"
         if env:
             operation += f" with env {json.dumps(env, sort_keys=True)}"
-        if context:
-            operation += f" on context {context}"
+        if labels:
+            operation += f" with labels {json.dumps(labels, sort_keys=True)}"
+        operation += f" with restart policy {restart_policy}"
+        target = prompt_context(context)
+        if target:
+            operation += f" on context {target}"
         operation += " as pod"
         blocked = await confirm_write(ctx, operation, name or "(generated name)", namespace)
         if blocked:

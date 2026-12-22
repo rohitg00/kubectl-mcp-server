@@ -83,3 +83,31 @@ async def test_prompt_shows_context_values_and_quoted_args(stand_ins, monkeypatc
     assert "context prod" in install and '"replicaCount": 3' in install
     assert '["echo hello"]' in run and '"MODE": "x"' in run and "context prod" in run
     assert stand_ins.commands == [] and stand_ins.created == []
+
+
+@pytest.mark.asyncio
+async def test_prompt_names_current_context_labels_and_restart_policy(stand_ins, monkeypatch):
+    monkeypatch.setenv("MCP_TOOLSETS", "default,ops")
+    from kubectl_mcp_tool import k8s_config
+    from kubectl_mcp_tool.mcp_server import MCPServer
+    from kubectl_mcp_tool.tools import helm, pods
+
+    current = ["staging"]
+    monkeypatch.setattr(k8s_config, "get_active_context", lambda: current[0])
+    server = MCPServer("test", confirm_destructive=True)
+    server._check_tool_availability = lambda tool: True
+    chart = {"name": "web", "chart": "bitnami/nginx", "namespace": "default"}
+    pod = {"image": "busybox", "labels": {"team": "web"}, "restart_policy": "Always"}
+    with patch.object(helm.subprocess, "check_output", stand_ins.fake_cli), \
+         patch.object(pods, "get_k8s_client", lambda context: stand_ins.FakeCluster()):
+        async with Client(server.server, elicitation_handler=stand_ins.user) as client:
+            await client.call_tool("install_helm_chart", chart, raise_on_error=False)
+            await client.call_tool("run_pod", pod, raise_on_error=False)
+            current[0] = "prod"  # the current context changes: the prompt must too
+            await client.call_tool("run_pod", pod, raise_on_error=False)
+
+    install, run, run_after = stand_ins.prompts
+    assert "on context staging" in install and "on context staging" in run
+    assert '"team": "web"' in run and "restart policy Always" in run
+    assert "on context prod" in run_after
+    assert stand_ins.commands == [] and stand_ins.created == []

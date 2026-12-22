@@ -90,7 +90,7 @@ def register_helm_tools(
         check_helm_fn: Function to check if Helm is available
     """
     from fastmcp import Context
-    from kubectl_mcp_tool.elicit import confirm_destructive, confirm_write
+    from kubectl_mcp_tool.elicit import confirm_destructive, confirm_write, prompt_context
 
     @server.tool(
         annotations=ToolAnnotations(
@@ -123,8 +123,9 @@ def register_helm_tools(
         operation = f"Install Helm chart {chart}"
         if repo:
             operation += f" (adding repo {repo})"
-        if context:
-            operation += f" on context {context}"
+        target = prompt_context(context)
+        if target:
+            operation += f" on context {target}"
         if values:
             operation += f" with values {json.dumps(values, sort_keys=True)}"
         blocked = await confirm_write(ctx, operation + " as release", name, namespace)
