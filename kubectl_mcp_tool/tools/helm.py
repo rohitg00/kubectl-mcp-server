@@ -120,8 +120,14 @@ def register_helm_tools(
             values: Values to override
             context: Kubernetes context to use (optional, uses current context if not specified)
         """
-        source = f" from {repo}" if repo else ""
-        blocked = await confirm_write(ctx, f"Install Helm chart {chart}{source} as release", name, namespace)
+        operation = f"Install Helm chart {chart}"
+        if repo:
+            operation += f" (adding repo {repo})"
+        if context:
+            operation += f" on context {context}"
+        if values:
+            operation += f" with values {json.dumps(values, sort_keys=True)}"
+        blocked = await confirm_write(ctx, operation + " as release", name, namespace)
         if blocked:
             return blocked
         if not check_helm_fn():

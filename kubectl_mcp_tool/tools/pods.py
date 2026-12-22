@@ -223,8 +223,16 @@ def register_pod_tools(
             - Run busybox with command: run_pod(image="busybox", command=["sh", "-c"], args=["echo hello"])
             - Run with env vars: run_pod(image="alpine", env={"MY_VAR": "value"})
         """
-        entry = " ".join((command or []) + (args or []))
-        operation = f"Run image {image}" + (f" with command {entry}" if entry else "") + " as pod"
+        operation = f"Run image {image}"
+        if command:
+            operation += f" with command {json.dumps(command)}"
+        if args:
+            operation += f" with args {json.dumps(args)}"
+        if env:
+            operation += f" with env {json.dumps(env, sort_keys=True)}"
+        if context:
+            operation += f" on context {context}"
+        operation += " as pod"
         blocked = await confirm_write(ctx, operation, name or "(generated name)", namespace)
         if blocked:
             return blocked
