@@ -32,7 +32,7 @@ def register_pod_tools(
         non_destructive: If True, block destructive operations
     """
     from fastmcp import Context
-    from kubectl_mcp_tool.elicit import confirm_destructive, check_write_allowed
+    from kubectl_mcp_tool.elicit import confirm_destructive, confirm_write
 
     @server.tool(
         output_schema=CheckPodHealthResponse.model_json_schema(),
@@ -200,6 +200,7 @@ def register_pod_tools(
         labels: Optional[Dict[str, str]] = None,
         restart_policy: str = "Never",
         context: str = "",
+        ctx: Context = None
     ) -> Dict[str, Any]:
         """Run a container image as a pod (kubectl run equivalent).
 
@@ -222,7 +223,9 @@ def register_pod_tools(
             - Run busybox with command: run_pod(image="busybox", command=["sh", "-c"], args=["echo hello"])
             - Run with env vars: run_pod(image="alpine", env={"MY_VAR": "value"})
         """
-        blocked = await check_write_allowed()
+        entry = " ".join((command or []) + (args or []))
+        operation = f"Run image {image}" + (f" with command {entry}" if entry else "") + " as pod"
+        blocked = await confirm_write(ctx, operation, name or "(generated name)", namespace)
         if blocked:
             return blocked
 

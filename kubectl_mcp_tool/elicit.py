@@ -73,6 +73,37 @@ async def confirm_destructive(
         return {"success": False, "error": "Blocked: destructive operations disabled"}
     if mode != SafetyMode.CONFIRM:
         return None
+    return await _ask_user(ctx, operation, resource, namespace)
+
+
+async def confirm_write(
+    ctx: Context,
+    operation: str,
+    resource: str,
+    namespace: str = "",
+) -> Blocked:
+    """Request user confirmation before a write that starts new workloads.
+
+    For tools such as install_helm_chart and run_pod: not destructive, but they can
+    run anything in the cluster. Blocks only in READ_ONLY mode (like
+    check_write_allowed, so DISABLE_DESTRUCTIVE still allows them) and asks the user
+    in CONFIRM mode, the same way confirm_destructive does.
+    """
+    mode = get_safety_mode()
+
+    if mode == SafetyMode.READ_ONLY:
+        return {"success": False, "error": "Blocked: read-only mode"}
+    if mode != SafetyMode.CONFIRM:
+        return None
+    return await _ask_user(ctx, operation, resource, namespace)
+
+
+async def _ask_user(
+    ctx: Context,
+    operation: str,
+    resource: str,
+    namespace: str = "",
+) -> Blocked:
     if ctx is None:
         return {"success": False, "error": "Blocked: no client context for confirmation prompt"}
 

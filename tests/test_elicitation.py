@@ -1,6 +1,6 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock
-from kubectl_mcp_tool.elicit import confirm_destructive, check_write_allowed
+from kubectl_mcp_tool.elicit import confirm_destructive, confirm_write, check_write_allowed
 from kubectl_mcp_tool.safety import SafetyMode, set_safety_mode
 
 
@@ -179,3 +179,54 @@ class TestCheckWriteAllowed:
         set_safety_mode(SafetyMode.CONFIRM)
         result = await check_write_allowed()
         assert result is None
+
+
+class TestConfirmWrite:
+    @pytest.fixture(autouse=True)
+    def reset_safety(self):
+        set_safety_mode(SafetyMode.NORMAL)
+        yield
+        set_safety_mode(SafetyMode.NORMAL)
+
+    @pytest.mark.asyncio
+    async def test_read_only_blocks(self):
+        set_safety_mode(SafetyMode.READ_ONLY)
+        result = await confirm_write(MagicMock(), "Install Helm chart x as release", "web", "default")
+        assert "read-only" in result["error"].lower()
+
+    @pytest.mark.asyncio
+    async def test_disable_destructive_still_allows(self):
+        set_safety_mode(SafetyMode.DISABLE_DESTRUCTIVE)
+        ctx = AsyncMock()
+        result = await confirm_write(ctx, "Install Helm chart x as release", "web", "default")
+        assert result is None
+        ctx.elicit.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_normal_proceeds_without_asking(self):
+        ctx = AsyncMock()
+        assert await confirm_write(ctx, "Run image busybox as pod", "x", "default") is None
+        ctx.elicit.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_confirm_mode_asks_and_declined_cancels(self):
+        set_safety_mode(SafetyMode.CONFIRM)
+        ctx = AsyncMock()
+        ctx.elicit.return_value = MockElicitResult("decline")
+        result = await confirm_write(ctx, "Install Helm chart tools/agent from tools=https://charts.example as release", "web", "default")
+        assert "cancelled" in result["error"].lower()
+        prompt = ctx.elicit.call_args.args[0]
+        assert "tools/agent" in prompt and "https://charts.example" in prompt
+
+    @pytest.mark.asyncio
+    async def test_confirm_mode_accepted_proceeds(self):
+        set_safety_mode(SafetyMode.CONFIRM)
+        ctx = AsyncMock()
+        ctx.elicit.return_value = MockElicitResult("accept", True)
+        assert await confirm_write(ctx, "Run image busybox as pod", "x", "default") is None
+
+    @pytest.mark.asyncio
+    async def test_confirm_mode_blocks_without_ctx(self):
+        set_safety_mode(SafetyMode.CONFIRM)
+        result = await confirm_write(None, "Run image busybox as pod", "x", "default")
+        assert result is not None
