@@ -98,19 +98,24 @@ async def confirm_write(
     return await _ask_user(ctx, operation, resource, namespace)
 
 
-def prompt_context(context: str = "") -> str:
-    """Name the cluster context a call will use, for a confirmation prompt.
+def resolve_context(context: str = "") -> str:
+    """Return the cluster context to show in the prompt and to run the call against.
 
-    An empty context means the current one, so look it up: the approval is bound to
-    the prompt text, and naming it makes a change of current context ask again.
-    Looked up in CONFIRM mode only. Returns "" when there is no kubeconfig context,
-    such as in-cluster.
+    An empty context means the current one, which can change while the user is
+    deciding. In CONFIRM mode, read it once from the kubeconfig; the caller must use
+    the returned name for both the prompt and every command, so the approved cluster
+    is the one that changes. Returns "" when there is no context to name, such as
+    in-cluster. Other modes return the argument as is.
     """
     if context or get_safety_mode() != SafetyMode.CONFIRM:
         return context
-    from kubectl_mcp_tool.k8s_config import get_active_context
+    from kubectl_mcp_tool.k8s_config import list_contexts
 
-    return get_active_context() or ""
+    # list_contexts re-reads the kubeconfig; get_active_context may be cached.
+    active = next((c for c in list_contexts() if c["active"]), None)
+    if active is None or (active["name"], active["user"]) == ("in-cluster", "service-account"):
+        return ""
+    return active["name"]
 
 
 async def _ask_user(

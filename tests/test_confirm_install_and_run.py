@@ -93,7 +93,8 @@ async def test_prompt_names_current_context_labels_and_restart_policy(stand_ins,
     from kubectl_mcp_tool.tools import helm, pods
 
     current = ["staging"]
-    monkeypatch.setattr(k8s_config, "get_active_context", lambda: current[0])
+    monkeypatch.setattr(k8s_config, "list_contexts",
+                        lambda: [{"name": current[0], "user": "u", "active": True}])
     server = MCPServer("test", confirm_destructive=True)
     server._check_tool_availability = lambda tool: True
     chart = {"name": "web", "chart": "bitnami/nginx", "namespace": "default"}
@@ -111,3 +112,97 @@ async def test_prompt_names_current_context_labels_and_restart_policy(stand_ins,
     assert '"team": "web"' in run and "restart policy Always" in run
     assert "on context prod" in run_after
     assert stand_ins.commands == [] and stand_ins.created == []
+
+
+KUBECONFIG = """apiVersion: v1
+kind: Config
+current-context: {current}
+clusters:
+- {{name: staging, cluster: {{server: "https://staging.example.test"}}}}
+- {{name: prod, cluster: {{server: "https://prod.example.test"}}}}
+contexts:
+- {{name: staging, context: {{cluster: staging, user: u}}}}
+- {{name: prod, context: {{cluster: prod, user: u}}}}
+users:
+- {{name: u, user: {{token: x}}}}
+"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,asked", [("legacy", ["staging"]), ("2026-07-28", ["staging", "prod"])])
+@pytest.mark.parametrize("stateless", [False, True])
+async def test_approved_context_is_the_one_used(stand_ins, monkeypatch, tmp_path, stateless, mode, asked):
+    """The current context changes before the prompt, and again while it waits for an answer.
+
+    A legacy call goes on with the context it asked about. A modern retry is a new call,
+    so it asks again about the new one. Either way, the last approved context is used.
+    """
+    from kubernetes import client as k8s
+    from kubectl_mcp_tool import k8s_config
+    from kubectl_mcp_tool.mcp_server import MCPServer
+    from kubectl_mcp_tool.providers import KubernetesProvider
+    from kubectl_mcp_tool.tools import helm
+
+    kubeconfig = tmp_path / "config"
+
+    def use(context):
+        kubeconfig.write_text(KUBECONFIG.format(current=context))
+
+    use("prod")
+    monkeypatch.setenv("MCP_TOOLSETS", "default,ops")
+    monkeypatch.setenv("KUBECONFIG", str(kubeconfig))
+    monkeypatch.setattr(k8s_config, "_stateless_mode", stateless)
+    KubernetesProvider.reset_instance()
+    server = MCPServer("test", confirm_destructive=True)
+    server._check_tool_availability = lambda tool: True
+    k8s_config.get_active_context()  # the provider now remembers prod
+
+    async def approve_then_switch(message, response_type, params, context):
+        stand_ins.prompts.append(message)
+        use("prod")
+        return {next(iter(response_type.__dataclass_fields__)): True}
+
+    def create(self, namespace, body):
+        stand_ins.created.append(self.api_client.configuration.host)
+        return stand_ins.FakeCluster().create_namespaced_pod(namespace, body)
+
+    try:
+        with patch.object(helm.subprocess, "check_output", stand_ins.fake_cli), \
+             patch.object(k8s.CoreV1Api, "create_namespaced_pod", create):
+            async with Client(server.server, mode=mode, elicitation_handler=approve_then_switch) as client:
+                use("staging")
+                await client.call_tool("install_helm_chart", {
+                    "name": "web", "chart": "bitnami/nginx", "namespace": "default"})
+                use("staging")
+                await client.call_tool("run_pod", {"image": "busybox", "name": "job"})
+    finally:
+        KubernetesProvider.reset_instance()
+
+    named = [p.split(" on context ")[1].split()[0] for p in stand_ins.prompts]
+    assert named == asked * 2
+    assert len(stand_ins.commands) == 2  # namespace check, install
+    assert all(f"context {asked[-1]} " in c for c in stand_ins.commands), stand_ins.commands
+    assert stand_ins.created[0] == f"https://{asked[-1]}.example.test"
+
+
+def test_in_cluster_has_no_context_to_pass(monkeypatch):
+    from kubectl_mcp_tool import k8s_config
+    from kubectl_mcp_tool.elicit import resolve_context
+
+    monkeypatch.setattr(k8s_config, "list_contexts",
+                        lambda: [{"name": "in-cluster", "user": "service-account", "active": True}])
+    set_safety_mode(SafetyMode.CONFIRM)
+    try:
+        assert resolve_context() == ""
+        assert resolve_context("prod") == "prod"
+    finally:
+        set_safety_mode(SafetyMode.NORMAL)
+
+
+def test_other_modes_do_not_look_up_the_context(monkeypatch):
+    from kubectl_mcp_tool import k8s_config
+    from kubectl_mcp_tool.elicit import resolve_context
+
+    monkeypatch.setattr(k8s_config, "list_contexts", lambda: pytest.fail("looked up"))
+    set_safety_mode(SafetyMode.NORMAL)
+    assert resolve_context() == ""
