@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import yaml
 from mcp.types import ToolAnnotations
 
-from kubectl_mcp_tool.k8s_config import _get_kubectl_context_args
+from kubectl_mcp_tool.k8s_config import _get_kubectl_context_args, running_in_cluster
 from kubectl_mcp_tool.schemas import HelmListResponse, HelmStatusResponse
 from kubectl_mcp_tool.structured import structured_response
 
@@ -40,6 +40,28 @@ def _get_helm_context_args(context: str) -> List[str]:
     if context:
         return ["--kube-context", context]
     return []
+
+
+def _find_helm_context(context: str) -> str:
+    """Name the context helm uses: the one given, or its default. Returns "" in-cluster.
+
+    Asks kubectl, which reads the same config as helm; the server's own provider can
+    be set to another file or context. Raises RuntimeError when there is none.
+    """
+    context = context or os.environ.get("HELM_KUBECONTEXT", "")
+    if context:
+        return context
+    try:
+        context = subprocess.check_output(
+            ["kubectl", "config", "current-context"],
+            stderr=subprocess.PIPE, text=True
+        ).strip()
+        error = "no current context"
+    except (OSError, subprocess.CalledProcessError) as e:
+        error = (getattr(e, "stderr", None) or str(e)).strip()
+    if not context and not running_in_cluster():
+        raise RuntimeError(f"Can't tell which cluster this would run on, so nothing was run: {error}")
+    return context
 
 
 def _add_helm_repo(repo: str, chart: str) -> tuple:
@@ -90,7 +112,7 @@ def register_helm_tools(
         check_helm_fn: Function to check if Helm is available
     """
     from fastmcp import Context
-    from kubectl_mcp_tool.elicit import confirm_destructive, check_write_allowed
+    from kubectl_mcp_tool.elicit import confirm_destructive, confirm_write, resolve_context
 
     @server.tool(
         annotations=ToolAnnotations(
@@ -108,6 +130,7 @@ def register_helm_tools(
         repo: Optional[str] = None,
         values: Optional[dict] = None,
         context: str = "",
+        ctx: Context = None
     ) -> Dict[str, Any]:
         """Install a Helm chart.
 
@@ -119,7 +142,18 @@ def register_helm_tools(
             values: Values to override
             context: Kubernetes context to use (optional, uses current context if not specified)
         """
-        blocked = await check_write_allowed()
+        operation = f"Install Helm chart {chart}"
+        if repo:
+            operation += f" (adding repo {repo})"
+        try:
+            context = resolve_context(context, _find_helm_context)
+        except RuntimeError as e:
+            return {"success": False, "error": str(e)}
+        if context:
+            operation += f" on context {context}"
+        if values:
+            operation += f" with values {json.dumps(values, sort_keys=True)}"
+        blocked = await confirm_write(ctx, operation + " as release", name, namespace)
         if blocked:
             return blocked
         if not check_helm_fn():

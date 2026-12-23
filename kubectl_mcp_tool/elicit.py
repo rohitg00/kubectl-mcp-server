@@ -1,6 +1,6 @@
 import hashlib
 import logging
-from typing import Any, Dict, Optional, Union
+from typing import Any, Callable, Dict, Optional, Union
 
 from fastmcp import Context
 from mcp.types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
@@ -73,6 +73,53 @@ async def confirm_destructive(
         return {"success": False, "error": "Blocked: destructive operations disabled"}
     if mode != SafetyMode.CONFIRM:
         return None
+    return await _ask_user(ctx, operation, resource, namespace)
+
+
+async def confirm_write(
+    ctx: Context,
+    operation: str,
+    resource: str,
+    namespace: str = "",
+) -> Blocked:
+    """Request user confirmation before a write that starts new workloads.
+
+    For tools such as install_helm_chart and run_pod: not destructive, but they can
+    run anything in the cluster. Blocks only in READ_ONLY mode (like
+    check_write_allowed, so DISABLE_DESTRUCTIVE still allows them) and asks the user
+    in CONFIRM mode, the same way confirm_destructive does.
+    """
+    mode = get_safety_mode()
+
+    if mode == SafetyMode.READ_ONLY:
+        return {"success": False, "error": "Blocked: read-only mode"}
+    if mode != SafetyMode.CONFIRM:
+        return None
+    return await _ask_user(ctx, operation, resource, namespace)
+
+
+def resolve_context(context: str, find_context: Callable[[str], str]) -> str:
+    """Return the cluster context to show in the prompt and to run the call against.
+
+    An empty context means the current one, which can change while the user is
+    deciding. In CONFIRM mode, look it up once with find_context; the caller must
+    use the returned name for both the prompt and every command, so the approved
+    cluster is the one that changes. find_context gets the requested context and must
+    read the configuration that the write itself uses, return "" when the write goes
+    to the in-cluster config, and raise RuntimeError when it can't tell. Other modes
+    return the argument as is.
+    """
+    if get_safety_mode() != SafetyMode.CONFIRM:
+        return context
+    return find_context(context)
+
+
+async def _ask_user(
+    ctx: Context,
+    operation: str,
+    resource: str,
+    namespace: str = "",
+) -> Blocked:
     if ctx is None:
         return {"success": False, "error": "Blocked: no client context for confirmation prompt"}
 

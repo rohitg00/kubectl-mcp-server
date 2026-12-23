@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from mcp.types import ToolAnnotations
 
-from kubectl_mcp_tool.k8s_config import get_k8s_client, _get_kubectl_context_args
+from kubectl_mcp_tool.k8s_config import find_api_context, get_api_kubectl_args, get_k8s_client, _get_kubectl_context_args
 from kubectl_mcp_tool.schemas import (
     CheckPodHealthResponse,
 )
@@ -32,7 +32,7 @@ def register_pod_tools(
         non_destructive: If True, block destructive operations
     """
     from fastmcp import Context
-    from kubectl_mcp_tool.elicit import confirm_destructive, check_write_allowed
+    from kubectl_mcp_tool.elicit import confirm_destructive, confirm_write, resolve_context
 
     @server.tool(
         output_schema=CheckPodHealthResponse.model_json_schema(),
@@ -200,6 +200,7 @@ def register_pod_tools(
         labels: Optional[Dict[str, str]] = None,
         restart_policy: str = "Never",
         context: str = "",
+        ctx: Context = None
     ) -> Dict[str, Any]:
         """Run a container image as a pod (kubectl run equivalent).
 
@@ -222,7 +223,27 @@ def register_pod_tools(
             - Run busybox with command: run_pod(image="busybox", command=["sh", "-c"], args=["echo hello"])
             - Run with env vars: run_pod(image="alpine", env={"MY_VAR": "value"})
         """
-        blocked = await check_write_allowed()
+        operation = f"Run image {image}"
+        if command:
+            operation += f" with command {json.dumps(command)}"
+        if args:
+            operation += f" with args {json.dumps(args)}"
+        if env:
+            operation += f" with env {json.dumps(env, sort_keys=True)}"
+        if labels:
+            operation += f" with labels {json.dumps(labels, sort_keys=True)}"
+        operation += f" with restart policy {restart_policy}"
+        requested = context
+        try:
+            context = resolve_context(context, find_api_context)
+        except RuntimeError as e:
+            return {"success": False, "error": str(e)}
+        if context:
+            operation += f" on context {context}"
+        elif requested:
+            operation += f" on the cluster this server runs in (context {requested} is not used)"
+        operation += " as pod"
+        blocked = await confirm_write(ctx, operation, name or "(generated name)", namespace)
         if blocked:
             return blocked
 
@@ -256,6 +277,7 @@ def register_pod_tools(
 
             v1 = get_k8s_client(context)
             created = v1.create_namespaced_pod(namespace=namespace, body=pod)
+            kubectl = shlex.join(["kubectl"] + get_api_kubectl_args(context))
 
             return {
                 "success": True,
@@ -269,9 +291,9 @@ def register_pod_tools(
                 },
                 "message": f"Pod '{name}' created successfully in namespace '{namespace}'",
                 "commands": {
-                    "logs": f"kubectl logs {name} -n {namespace}",
-                    "exec": f"kubectl exec -it {name} -n {namespace} -- /bin/sh",
-                    "delete": f"kubectl delete pod {name} -n {namespace}"
+                    "logs": f"{kubectl} logs {name} -n {namespace}",
+                    "exec": f"{kubectl} exec -it {name} -n {namespace} -- /bin/sh",
+                    "delete": f"{kubectl} delete pod {name} -n {namespace}"
                 }
             }
         except Exception as e:
