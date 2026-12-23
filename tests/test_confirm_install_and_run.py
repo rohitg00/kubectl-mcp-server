@@ -354,3 +354,39 @@ async def test_returned_commands_name_the_kubeconfig(stand_ins, monkeypatch, tmp
         "exec": f"{kubectl} exec -it job -n default -- /bin/sh",
         "delete": f"{kubectl} delete pod job -n default",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [True, False])
+async def test_returned_commands_name_the_pinned_context(stand_ins, monkeypatch, tmp_path, confirm):
+    monkeypatch.setenv("MCP_K8S_PROVIDER", "single")
+    monkeypatch.setenv("MCP_K8S_CONTEXT", "prod")  # the file's current context is staging
+    _, run = await call_both(stand_ins, confirm=confirm)
+
+    assert stand_ins.created[0] == "https://prod.example.test"
+    assert run["commands"]["delete"] == (
+        f"kubectl --kubeconfig {tmp_path / 'config'} --context prod delete pod job -n default")
+
+
+@pytest.mark.asyncio
+async def test_returned_commands_name_the_context_the_pod_was_created_on(stand_ins, monkeypatch, tmp_path):
+    from kubectl_mcp_tool.providers import get_provider
+
+    get_provider()  # reads staging as the current context and keeps using it
+    (tmp_path / "config").write_text(KUBECONFIG.format(current="prod"))
+    _, run = await call_both(stand_ins, confirm=False)
+    assert "--context staging delete" in run["commands"]["delete"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [True, False])
+async def test_returned_commands_name_the_default_kubeconfig_when_kubectl_uses_another(
+        stand_ins, monkeypatch, tmp_path, confirm):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    default = tmp_path / ".kube" / "config"
+    default.parent.mkdir()
+    default.write_text(KUBECONFIG.format(current="staging"))
+    monkeypatch.setenv("MCP_K8S_KUBECONFIG", str(default))  # KUBECONFIG still names another file
+    _, run = await call_both(stand_ins, confirm=confirm, context="staging")
+    assert run["commands"]["delete"] == (
+        f"kubectl --kubeconfig {default} --context staging delete pod job -n default")

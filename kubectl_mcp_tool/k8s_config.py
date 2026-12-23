@@ -596,24 +596,28 @@ def _get_kubectl_context_args(context: str = "") -> list:
 def get_api_kubectl_args(context: str = "") -> list:
     """kubectl arguments that reach the cluster API clients use for this context.
 
-    In-cluster clients ignore the context. A kubeconfig other than the default one is
-    named too: the reader's kubectl may use another file, where the same context name
-    is another cluster.
+    In-cluster clients ignore the context. An empty context is the one the provider uses,
+    which may not be the file's current one. The kubeconfig is left out only when it is
+    the default file and KUBECONFIG doesn't point kubectl to another: the same context
+    name in another file can be another cluster.
     """
     args = []
     try:
-        path = os.path.expanduser(os.environ.get('KUBECONFIG', '~/.kube/config'))
-        if not _stateless_mode and _HAS_PROVIDER:
-            provider = get_provider()
-            if provider._in_cluster:
-                return []
-            path = provider.config.kubeconfig_path
-        elif running_in_cluster():
+        default_path = os.path.expanduser('~/.kube/config')
+        kubectl_path = os.path.expanduser(os.environ.get('KUBECONFIG') or '~/.kube/config')
+        path = kubectl_path
+        provider = get_provider() if not _stateless_mode and _HAS_PROVIDER else None
+        in_cluster = provider._in_cluster if provider else running_in_cluster()
+        if in_cluster:
             return []
-        if path != os.path.expanduser('~/.kube/config'):
+        if provider:
+            path = provider.config.kubeconfig_path
+        if path != default_path or kubectl_path != default_path:
             args = ["--kubeconfig", path]
+        if provider:
+            context = provider.validate_context(context)
     except Exception as e:
-        logger.debug(f"Can't tell which kubeconfig API clients use: {e}")
+        logger.debug(f"Can't tell which cluster API clients use: {e}")
     return args + _get_kubectl_context_args(context)
 
 
