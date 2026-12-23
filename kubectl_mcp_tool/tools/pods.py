@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from mcp.types import ToolAnnotations
 
-from kubectl_mcp_tool.k8s_config import get_default_api_context, get_k8s_client, _get_kubectl_context_args
+from kubectl_mcp_tool.k8s_config import find_api_context, get_api_kubectl_args, get_k8s_client, _get_kubectl_context_args
 from kubectl_mcp_tool.schemas import (
     CheckPodHealthResponse,
 )
@@ -233,12 +233,15 @@ def register_pod_tools(
         if labels:
             operation += f" with labels {json.dumps(labels, sort_keys=True)}"
         operation += f" with restart policy {restart_policy}"
+        requested = context
         try:
-            context = resolve_context(context, get_default_api_context)
+            context = resolve_context(context, find_api_context)
         except RuntimeError as e:
             return {"success": False, "error": str(e)}
         if context:
             operation += f" on context {context}"
+        elif requested:
+            operation += f" on the cluster this server runs in (context {requested} is not used)"
         operation += " as pod"
         blocked = await confirm_write(ctx, operation, name or "(generated name)", namespace)
         if blocked:
@@ -274,7 +277,7 @@ def register_pod_tools(
 
             v1 = get_k8s_client(context)
             created = v1.create_namespaced_pod(namespace=namespace, body=pod)
-            kubectl = shlex.join(["kubectl"] + _get_kubectl_context_args(context))
+            kubectl = shlex.join(["kubectl"] + get_api_kubectl_args(context))
 
             return {
                 "success": True,

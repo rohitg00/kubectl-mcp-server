@@ -42,13 +42,13 @@ def _get_helm_context_args(context: str) -> List[str]:
     return []
 
 
-def _get_default_helm_context() -> str:
-    """Name the context helm uses when none is given. Returns "" in-cluster.
+def _find_helm_context(context: str) -> str:
+    """Name the context helm uses: the one given, or its default. Returns "" in-cluster.
 
     Asks kubectl, which reads the same config as helm; the server's own provider can
     be set to another file or context. Raises RuntimeError when there is none.
     """
-    context = os.environ.get("HELM_KUBECONTEXT", "")
+    context = context or os.environ.get("HELM_KUBECONTEXT", "")
     if context:
         return context
     try:
@@ -146,7 +146,7 @@ def register_helm_tools(
         if repo:
             operation += f" (adding repo {repo})"
         try:
-            context = resolve_context(context, _get_default_helm_context)
+            context = resolve_context(context, _find_helm_context)
         except RuntimeError as e:
             return {"success": False, "error": str(e)}
         if context:

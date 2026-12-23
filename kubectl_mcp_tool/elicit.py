@@ -98,19 +98,20 @@ async def confirm_write(
     return await _ask_user(ctx, operation, resource, namespace)
 
 
-def resolve_context(context: str, default_context: Callable[[], str]) -> str:
+def resolve_context(context: str, find_context: Callable[[str], str]) -> str:
     """Return the cluster context to show in the prompt and to run the call against.
 
     An empty context means the current one, which can change while the user is
-    deciding. In CONFIRM mode, look it up once with default_context; the caller must
+    deciding. In CONFIRM mode, look it up once with find_context; the caller must
     use the returned name for both the prompt and every command, so the approved
-    cluster is the one that changes. default_context must read the configuration that
-    the write itself uses, return "" in-cluster, and raise RuntimeError when it can't
-    tell. Other modes return the argument as is.
+    cluster is the one that changes. find_context gets the requested context and must
+    read the configuration that the write itself uses, return "" when the write goes
+    to the in-cluster config, and raise RuntimeError when it can't tell. Other modes
+    return the argument as is.
     """
-    if context or get_safety_mode() != SafetyMode.CONFIRM:
+    if get_safety_mode() != SafetyMode.CONFIRM:
         return context
-    return default_context()
+    return find_context(context)
 
 
 async def _ask_user(

@@ -189,13 +189,13 @@ async def test_approved_context_is_the_one_used(stand_ins, monkeypatch, tmp_path
     assert stand_ins.created[0] == f"https://{asked[-1]}.example.test"
 
 
-async def call_both(stand_ins):
-    """Install a chart and run a pod with no context; return the results."""
+async def call_both(stand_ins, confirm=True, **pod_args):
+    """Install a chart and run a pod, with no context unless pod_args has one; return the results."""
     from kubernetes import client as k8s
     from kubectl_mcp_tool.mcp_server import MCPServer
     from kubectl_mcp_tool.tools import helm
 
-    server = MCPServer("test", confirm_destructive=True)
+    server = MCPServer("test", confirm_destructive=confirm)
     server._check_tool_availability = lambda tool: True
 
     async def approve(message, response_type, params, context):
@@ -211,7 +211,7 @@ async def call_both(stand_ins):
         async with Client(server.server, mode="legacy", elicitation_handler=approve) as client:
             install = await client.call_tool("install_helm_chart", {
                 "name": "web", "chart": "bitnami/nginx", "namespace": "default"})
-            run = await client.call_tool("run_pod", {"image": "busybox", "name": "job"})
+            run = await client.call_tool("run_pod", {"image": "busybox", "name": "job", **pod_args})
     return install.structured_content, run.structured_content
 
 
@@ -296,8 +296,12 @@ async def test_in_cluster_asks_and_passes_no_context(stand_ins, monkeypatch, tmp
 
 
 @pytest.mark.asyncio
-async def test_returned_commands_name_the_context(stand_ins):
-    _, run = await call_both(stand_ins)
+async def test_returned_commands_name_the_context(stand_ins, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("KUBECONFIG")
+    (tmp_path / ".kube").mkdir()
+    (tmp_path / "config").rename(tmp_path / ".kube" / "config")
+    _, run = await call_both(stand_ins, context="staging")
     assert run["commands"] == {
         "logs": "kubectl --context staging logs job -n default",
         "exec": "kubectl --context staging exec -it job -n default -- /bin/sh",
@@ -309,4 +313,44 @@ def test_other_modes_do_not_look_up_the_context():
     from kubectl_mcp_tool.elicit import resolve_context
 
     set_safety_mode(SafetyMode.NORMAL)
-    assert resolve_context("", lambda: pytest.fail("looked up")) == ""
+    assert resolve_context("", lambda context: pytest.fail("looked up")) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stateless", [False, True])
+async def test_in_cluster_prompt_does_not_name_a_context_that_is_ignored(stand_ins, monkeypatch, tmp_path, stateless):
+    from kubernetes import config
+    from kubectl_mcp_tool import k8s_config
+
+    (tmp_path / "config").unlink()
+    monkeypatch.setattr(config, "load_incluster_config", lambda *args, **kwargs: None)
+    monkeypatch.setattr(k8s_config, "_stateless_mode", stateless)
+    _, run = await call_both(stand_ins, context="prod")
+
+    assert run["success"], run
+    prompt = stand_ins.prompts[1]
+    assert "on context prod" not in prompt
+    assert "on the cluster this server runs in (context prod is not used)" in prompt
+    assert run["context"] == "current"
+    assert run["commands"]["delete"] == "kubectl delete pod job -n default"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [True, False])
+@pytest.mark.parametrize("variable,stateless", [
+    ("MCP_K8S_KUBECONFIG", False), ("KUBECONFIG", False), ("KUBECONFIG", True)])
+async def test_returned_commands_name_the_kubeconfig(stand_ins, monkeypatch, tmp_path, variable, stateless, confirm):
+    from kubectl_mcp_tool import k8s_config
+
+    monkeypatch.setattr(k8s_config, "_stateless_mode", stateless)
+    ops = tmp_path / "ops config"
+    ops.write_text(KUBECONFIG.format(current="prod"))
+    monkeypatch.setenv(variable, str(ops))
+    _, run = await call_both(stand_ins, confirm=confirm, context="staging")
+
+    kubectl = f"kubectl --kubeconfig '{ops}' --context staging"
+    assert run["commands"] == {
+        "logs": f"{kubectl} logs job -n default",
+        "exec": f"{kubectl} exec -it job -n default -- /bin/sh",
+        "delete": f"{kubectl} delete pod job -n default",
+    }

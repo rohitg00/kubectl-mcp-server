@@ -394,21 +394,25 @@ def running_in_cluster() -> bool:
         return False
 
 
-def get_default_api_context() -> str:
-    """Name the current context for API clients, read fresh from their own config.
+def find_api_context(context: str = "") -> str:
+    """Name the context API clients use: the one given, or the current one, read fresh.
 
     Looks where _load_config_for_context does: the provider, or in stateless mode the
-    in-cluster config and then KUBECONFIG. Returns "" in-cluster. Raises RuntimeError
-    when there is no context to name.
+    in-cluster config and then KUBECONFIG. Returns "" in-cluster, where a given context
+    is ignored. Raises RuntimeError when there is no context to name.
     """
     try:
         if not _stateless_mode and _HAS_PROVIDER:
             provider = get_provider()
             if provider._in_cluster:
                 return ""
+            if context:
+                return context
             active = next((c.name for c in provider.list_contexts() if c.is_active), "")
         elif running_in_cluster():
             return ""
+        elif context:
+            return context
         else:
             from kubernetes import config
             kubeconfig_path = os.path.expanduser(os.environ.get('KUBECONFIG', '~/.kube/config'))
@@ -587,6 +591,30 @@ def _get_kubectl_context_args(context: str = "") -> list:
     if context and context.strip():
         return ["--context", context.strip()]
     return []
+
+
+def get_api_kubectl_args(context: str = "") -> list:
+    """kubectl arguments that reach the cluster API clients use for this context.
+
+    In-cluster clients ignore the context. A kubeconfig other than the default one is
+    named too: the reader's kubectl may use another file, where the same context name
+    is another cluster.
+    """
+    args = []
+    try:
+        path = os.path.expanduser(os.environ.get('KUBECONFIG', '~/.kube/config'))
+        if not _stateless_mode and _HAS_PROVIDER:
+            provider = get_provider()
+            if provider._in_cluster:
+                return []
+            path = provider.config.kubeconfig_path
+        elif running_in_cluster():
+            return []
+        if path != os.path.expanduser('~/.kube/config'):
+            args = ["--kubeconfig", path]
+    except Exception as e:
+        logger.debug(f"Can't tell which kubeconfig API clients use: {e}")
+    return args + _get_kubectl_context_args(context)
 
 
 _BASE_EXPORTS = [
