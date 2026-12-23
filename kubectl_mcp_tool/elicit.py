@@ -1,6 +1,6 @@
 import hashlib
 import logging
-from typing import Any, Dict, Optional, Union
+from typing import Any, Callable, Dict, Optional, Union
 
 from fastmcp import Context
 from mcp.types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
@@ -98,24 +98,19 @@ async def confirm_write(
     return await _ask_user(ctx, operation, resource, namespace)
 
 
-def resolve_context(context: str = "") -> str:
+def resolve_context(context: str, default_context: Callable[[], str]) -> str:
     """Return the cluster context to show in the prompt and to run the call against.
 
     An empty context means the current one, which can change while the user is
-    deciding. In CONFIRM mode, read it once from the kubeconfig; the caller must use
-    the returned name for both the prompt and every command, so the approved cluster
-    is the one that changes. Returns "" when there is no context to name, such as
-    in-cluster. Other modes return the argument as is.
+    deciding. In CONFIRM mode, look it up once with default_context; the caller must
+    use the returned name for both the prompt and every command, so the approved
+    cluster is the one that changes. default_context must read the configuration that
+    the write itself uses, return "" in-cluster, and raise RuntimeError when it can't
+    tell. Other modes return the argument as is.
     """
     if context or get_safety_mode() != SafetyMode.CONFIRM:
         return context
-    from kubectl_mcp_tool.k8s_config import list_contexts
-
-    # list_contexts re-reads the kubeconfig; get_active_context may be cached.
-    active = next((c for c in list_contexts() if c["active"]), None)
-    if active is None or (active["name"], active["user"]) == ("in-cluster", "service-account"):
-        return ""
-    return active["name"]
+    return default_context()
 
 
 async def _ask_user(

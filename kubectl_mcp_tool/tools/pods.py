@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from mcp.types import ToolAnnotations
 
-from kubectl_mcp_tool.k8s_config import get_k8s_client, _get_kubectl_context_args
+from kubectl_mcp_tool.k8s_config import get_default_api_context, get_k8s_client, _get_kubectl_context_args
 from kubectl_mcp_tool.schemas import (
     CheckPodHealthResponse,
 )
@@ -233,7 +233,10 @@ def register_pod_tools(
         if labels:
             operation += f" with labels {json.dumps(labels, sort_keys=True)}"
         operation += f" with restart policy {restart_policy}"
-        context = resolve_context(context)
+        try:
+            context = resolve_context(context, get_default_api_context)
+        except RuntimeError as e:
+            return {"success": False, "error": str(e)}
         if context:
             operation += f" on context {context}"
         operation += " as pod"
@@ -271,6 +274,7 @@ def register_pod_tools(
 
             v1 = get_k8s_client(context)
             created = v1.create_namespaced_pod(namespace=namespace, body=pod)
+            kubectl = shlex.join(["kubectl"] + _get_kubectl_context_args(context))
 
             return {
                 "success": True,
@@ -284,9 +288,9 @@ def register_pod_tools(
                 },
                 "message": f"Pod '{name}' created successfully in namespace '{namespace}'",
                 "commands": {
-                    "logs": f"kubectl logs {name} -n {namespace}",
-                    "exec": f"kubectl exec -it {name} -n {namespace} -- /bin/sh",
-                    "delete": f"kubectl delete pod {name} -n {namespace}"
+                    "logs": f"{kubectl} logs {name} -n {namespace}",
+                    "exec": f"{kubectl} exec -it {name} -n {namespace} -- /bin/sh",
+                    "delete": f"{kubectl} delete pod {name} -n {namespace}"
                 }
             }
         except Exception as e:

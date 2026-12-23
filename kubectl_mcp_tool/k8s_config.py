@@ -382,6 +382,44 @@ def _load_config_for_context(context: str = "") -> Any:
     return client.ApiClient(configuration=api_config)
 
 
+def running_in_cluster() -> bool:
+    """Check for a usable in-cluster config, without changing the default client."""
+    from kubernetes import client, config
+    from kubernetes.config.config_exception import ConfigException
+
+    try:
+        config.load_incluster_config(client_configuration=client.Configuration())
+        return True
+    except ConfigException:
+        return False
+
+
+def get_default_api_context() -> str:
+    """Name the current context for API clients, read fresh from their own config.
+
+    Looks where _load_config_for_context does: the provider, or in stateless mode the
+    in-cluster config and then KUBECONFIG. Returns "" in-cluster. Raises RuntimeError
+    when there is no context to name.
+    """
+    try:
+        if not _stateless_mode and _HAS_PROVIDER:
+            provider = get_provider()
+            if provider._in_cluster:
+                return ""
+            active = next((c.name for c in provider.list_contexts() if c.is_active), "")
+        elif running_in_cluster():
+            return ""
+        else:
+            from kubernetes import config
+            kubeconfig_path = os.path.expanduser(os.environ.get('KUBECONFIG', '~/.kube/config'))
+            active = config.list_kube_config_contexts(config_file=kubeconfig_path)[1]["name"]
+    except Exception as e:
+        raise RuntimeError(f"Can't tell which cluster this would run on, so nothing was run: {e}") from e
+    if not active:
+        raise RuntimeError("Can't tell which cluster this would run on, so nothing was run: no current context")
+    return active
+
+
 def _get_client(context: str, client_class):
     """Helper to create a configured Kubernetes API client."""
     from kubernetes import client

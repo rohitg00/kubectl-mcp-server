@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import yaml
 from mcp.types import ToolAnnotations
 
-from kubectl_mcp_tool.k8s_config import _get_kubectl_context_args
+from kubectl_mcp_tool.k8s_config import _get_kubectl_context_args, running_in_cluster
 from kubectl_mcp_tool.schemas import HelmListResponse, HelmStatusResponse
 from kubectl_mcp_tool.structured import structured_response
 
@@ -40,6 +40,28 @@ def _get_helm_context_args(context: str) -> List[str]:
     if context:
         return ["--kube-context", context]
     return []
+
+
+def _get_default_helm_context() -> str:
+    """Name the context helm uses when none is given. Returns "" in-cluster.
+
+    Asks kubectl, which reads the same config as helm; the server's own provider can
+    be set to another file or context. Raises RuntimeError when there is none.
+    """
+    context = os.environ.get("HELM_KUBECONTEXT", "")
+    if context:
+        return context
+    try:
+        context = subprocess.check_output(
+            ["kubectl", "config", "current-context"],
+            stderr=subprocess.PIPE, text=True
+        ).strip()
+        error = "no current context"
+    except (OSError, subprocess.CalledProcessError) as e:
+        error = (getattr(e, "stderr", None) or str(e)).strip()
+    if not context and not running_in_cluster():
+        raise RuntimeError(f"Can't tell which cluster this would run on, so nothing was run: {error}")
+    return context
 
 
 def _add_helm_repo(repo: str, chart: str) -> tuple:
@@ -123,7 +145,10 @@ def register_helm_tools(
         operation = f"Install Helm chart {chart}"
         if repo:
             operation += f" (adding repo {repo})"
-        context = resolve_context(context)
+        try:
+            context = resolve_context(context, _get_default_helm_context)
+        except RuntimeError as e:
+            return {"success": False, "error": str(e)}
         if context:
             operation += f" on context {context}"
         if values:
