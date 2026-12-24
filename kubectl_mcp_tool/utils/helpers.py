@@ -43,6 +43,14 @@ REDACTED = "[REDACTED]"
 _LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
 _JWT = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+")
 _BEARER = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}")
+# Kubeconfig credential fields. kind/vind get-kubeconfig tools return a full
+# kubeconfig (cluster-admin client key for kind) as read-only tools; the
+# Secret-kind redaction below never fires on it because a kubeconfig does
+# not contain the word "secret", so these fields need their own pass.
+_KUBECONFIG_CREDENTIAL_KEYS = frozenset({"client-certificate-data", "client-key-data"})
+_KUBECONFIG_CREDENTIAL = re.compile(
+    r"((?:client-certificate-data|client-key-data)[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9+/=_-]+"
+)
 
 
 def secret_masking_enabled() -> bool:
@@ -64,14 +72,20 @@ def _kind(obj: dict) -> str:
 def redact_secrets(obj: Any) -> Any:
     """Return a copy of obj with the values of any Kubernetes Secret redacted."""
     if isinstance(obj, str):
-        return _redact_documents(obj) if _may_hold_secret(obj) else obj
+        if _may_hold_secret(obj):
+            return _redact_documents(obj)
+        return _KUBECONFIG_CREDENTIAL.sub(r"\1" + REDACTED, obj)
     if isinstance(obj, list):
         return [redact_secrets(item) for item in obj]
     if not isinstance(obj, dict):
         return obj
     if _kind(obj) == "secretlist" and isinstance(obj.get("items"), list):
         obj = {**obj, "items": [{"kind": "Secret", **i} if isinstance(i, dict) else i for i in obj["items"]]}
-    out = {k: redact_secrets(v) for k, v in obj.items()}
+    out = {
+        k: REDACTED if k in _KUBECONFIG_CREDENTIAL_KEYS and isinstance(v, str)
+        else redact_secrets(v)
+        for k, v in obj.items()
+    }
     if _kind(out) == "secret":
         for field in ("data", "stringData"):
             if isinstance(out.get(field), dict):
@@ -139,6 +153,7 @@ def mask_secrets(text: str) -> str:
         return text
     if _may_hold_secret(text):
         text = _redact_documents(text)
+    text = _KUBECONFIG_CREDENTIAL.sub(r"\1" + REDACTED, text)
     text = _BEARER.sub(r"\1" + REDACTED, text)
     return _JWT.sub(REDACTED, text)
 

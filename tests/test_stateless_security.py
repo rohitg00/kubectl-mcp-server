@@ -98,6 +98,30 @@ class TestSecretRedaction:
     def test_kind_match_is_case_insensitive(self):
         assert redact_secrets({"kind": "secret", "data": {"k": "dg=="}})["data"] == {"k": REDACTED}
 
+    def test_kubeconfig_client_key_is_masked(self):
+        # kind/vind get-kubeconfig return a full kubeconfig from read-only
+        # tools; it contains no "secret" word, so Secret-kind redaction
+        # alone left the cluster-admin client key in the output.
+        kubeconfig = (
+            "apiVersion: v1\nkind: Config\nusers:\n- name: kind-kind\n"
+            "  user:\n"
+            "    client-certificate-data: LS0tY2VydA==\n"
+            "    client-key-data: LS0ta2V5\n"
+            "clusters:\n- cluster:\n    server: https://127.0.0.1:6443\n"
+        )
+        for text in (kubeconfig, json.dumps({"success": True, "kubeconfig": kubeconfig})):
+            out = mask_secrets(text)
+            assert "LS0ta2V5" not in out and "LS0tY2VydA==" not in out
+            assert REDACTED in out and "https://127.0.0.1:6443" in out
+
+    def test_kubeconfig_credentials_in_structured_result_are_masked(self):
+        out = redact_secrets({"users": [{"user": {"client-key-data": "LS0ta2V5",
+                                                    "client-certificate-data": "LS0tY2VydA=="}}]})
+        assert out["users"][0]["user"] == {"client-key-data": REDACTED,
+                                            "client-certificate-data": REDACTED}
+        out = redact_secrets({"kubeconfig": "client-key-data: LS0ta2V5\n"})
+        assert "LS0ta2V5" not in out["kubeconfig"]
+
     def test_tokens_are_masked(self):
         jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06YWRtaW4ifQ.c2lnbmF0dXJl"
         assert jwt not in mask_secrets(f"token: {jwt}")
