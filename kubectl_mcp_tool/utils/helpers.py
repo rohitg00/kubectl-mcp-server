@@ -48,9 +48,42 @@ _BEARER = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}")
 # Secret-kind redaction below never fires on it because a kubeconfig does
 # not contain the word "secret", so these fields need their own pass.
 _KUBECONFIG_CREDENTIAL_KEYS = frozenset({"client-certificate-data", "client-key-data"})
+# The lookbehind keeps longer field names that merely end with a credential
+# field (e.g. a ConfigMap's include-client-certificate-data) untouched, and
+# the optional backslashes cover JSON-escaped kubeconfig text. The value is
+# replaced with a single-quoted marker: a bare [REDACTED] would parse as a
+# YAML sequence, and double quotes would break a JSON string embedding the
+# kubeconfig.
 _KUBECONFIG_CREDENTIAL = re.compile(
-    r"((?:client-certificate-data|client-key-data)[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9+/=_-]+"
+    r"((?<![A-Za-z0-9_-])(?:client-certificate-data|client-key-data)"
+    r"(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?)[A-Za-z0-9+/=_-]+"
 )
+# YAML block scalar form: client-key-data: |-\n<indented base64 lines>
+_KUBECONFIG_CREDENTIAL_BLOCK = re.compile(
+    r"^(?P<indent>[ ]*)(?P<key>(?:- )?(?:client-certificate-data|client-key-data)"
+    r"\s*[:=]\s*[|>][+-]?\d*[ ]*)(?:\r?\n|\\n)"
+    r"(?P<body>(?:(?P=indent)[ ]+[^\n]*(?:\n|$))+)",
+    re.MULTILINE,
+)
+
+
+# Same block scalar inside JSON-escaped text, where newlines are literal \n.
+_KUBECONFIG_CREDENTIAL_BLOCK_ESCAPED = re.compile(
+    r"((?<![A-Za-z0-9_-])(?:client-certificate-data|client-key-data)\s*[:=]\s*)"
+    r"[|>][+-]?\d*[ ]*(?:\\n[ ]*[A-Za-z0-9+/=_-]+(?=\\n|\\\"|$))+"
+)
+
+
+def _mask_kubeconfig_credentials(text: str) -> str:
+    def _block(match: re.Match) -> str:
+        # Drop the block indicator and its indented body, leaving a plain
+        # scalar so the masked document still parses.
+        key = match.group("key").split(":")[0]
+        return f"{match.group('indent')}{key}: '{REDACTED}'\n"
+
+    text = _KUBECONFIG_CREDENTIAL_BLOCK_ESCAPED.sub(r"\1'" + REDACTED + "'", text)
+    text = _KUBECONFIG_CREDENTIAL_BLOCK.sub(_block, text)
+    return _KUBECONFIG_CREDENTIAL.sub(r"\1'" + REDACTED + "'", text)
 
 
 def secret_masking_enabled() -> bool:
@@ -73,8 +106,10 @@ def redact_secrets(obj: Any) -> Any:
     """Return a copy of obj with the values of any Kubernetes Secret redacted."""
     if isinstance(obj, str):
         if _may_hold_secret(obj):
-            return _redact_documents(obj)
-        return _KUBECONFIG_CREDENTIAL.sub(r"\1" + REDACTED, obj)
+            # Document redaction leaves unparseable text unchanged, so the
+            # credential pass must run on its result either way.
+            obj = _redact_documents(obj)
+        return _mask_kubeconfig_credentials(obj)
     if isinstance(obj, list):
         return [redact_secrets(item) for item in obj]
     if not isinstance(obj, dict):
@@ -153,7 +188,7 @@ def mask_secrets(text: str) -> str:
         return text
     if _may_hold_secret(text):
         text = _redact_documents(text)
-    text = _KUBECONFIG_CREDENTIAL.sub(r"\1" + REDACTED, text)
+    text = _mask_kubeconfig_credentials(text)
     text = _BEARER.sub(r"\1" + REDACTED, text)
     return _JWT.sub(REDACTED, text)
 

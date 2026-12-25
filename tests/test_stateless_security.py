@@ -122,6 +122,44 @@ class TestSecretRedaction:
         out = redact_secrets({"kubeconfig": "client-key-data: LS0ta2V5\n"})
         assert "LS0ta2V5" not in out["kubeconfig"]
 
+    def test_masked_kubeconfig_stays_parseable(self):
+        # A bare [REDACTED] is a YAML sequence, so kubeconfig readers would
+        # reject the masked document even for the server URL.
+        kubeconfig = (
+            "apiVersion: v1\nkind: Config\nusers:\n- name: kind-kind\n"
+            "  user:\n    client-key-data: LS0ta2V5\n"
+            "clusters:\n- cluster:\n    server: https://127.0.0.1:6443\n"
+        )
+        parsed = yaml.safe_load(mask_secrets(kubeconfig))
+        assert parsed["users"][0]["user"]["client-key-data"] == REDACTED
+        assert parsed["clusters"][0]["cluster"]["server"] == "https://127.0.0.1:6443"
+        envelope = json.loads(mask_secrets(json.dumps({"kubeconfig": kubeconfig})))
+        assert "LS0ta2V5" not in envelope["kubeconfig"]
+
+    def test_kubeconfig_masking_keeps_longer_key_names(self):
+        # Only the exact credential fields are masked; a ConfigMap setting
+        # whose name merely ends with one keeps its value.
+        text = "include-client-certificate-data: enabled\nclient-key-data: LS0ta2V5\n"
+        out = mask_secrets(text)
+        assert "include-client-certificate-data: enabled" in out
+        assert "LS0ta2V5" not in out
+
+    def test_kubeconfig_escaped_and_block_scalar_credentials_are_masked(self):
+        escaped = json.dumps({"kubeconfig": '{"client-key-data":"LS0ta2V5"}'})
+        block = "users:\n- user:\n    client-key-data: |-\n      LS0ta2V5\n    name: kind\n"
+        for text in (escaped, block, json.dumps({"kubeconfig": block})):
+            assert "LS0ta2V5" not in mask_secrets(text)
+            assert "LS0ta2V5" not in redact_secrets(text)
+            assert "LS0ta2V5" not in redact_secrets({"output": text})["output"]
+        assert "name: kind" in mask_secrets(block)
+
+    def test_kubeconfig_credential_masked_in_unparseable_secret_text(self):
+        # Document redaction leaves malformed text unchanged; the credential
+        # pass must still run on it in structured results.
+        text = "Warning: secret configuration\n: not yaml [\nclient-key-data: LS0ta2V5\n"
+        assert "LS0ta2V5" not in redact_secrets({"output": text})["output"]
+        assert "LS0ta2V5" not in redact_secrets(text)
+
     def test_tokens_are_masked(self):
         jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06YWRtaW4ifQ.c2lnbmF0dXJl"
         assert jwt not in mask_secrets(f"token: {jwt}")
