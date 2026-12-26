@@ -63,7 +63,8 @@ _KUBECONFIG_CREDENTIAL = re.compile(
     r"(?P<prefix>(?<![A-Za-z0-9_-])(?:client-certificate-data|client-key-data)"
     r"(?:\\?[\"'])?[ \t]*[:=](?:[ \t]*" + _YAML_PROPS
     + r"|[ \t]*(?:(?:\r?\n|\\n)[ \t]*)+" + _YAML_PROPS
-    + r"(?=[A-Za-z0-9+/])(?![A-Za-z0-9_-]+[ \t]*[:=])))"
+    + r"(?=(?:\\?[\"'])?[A-Za-z0-9+/])"
+    + r"(?!(?:\\?[\"'])?[A-Za-z0-9_-]+(?:\\?[\"'])?[ \t]*[:=])))"
     r"(?P<quote>\\?[\"'])?"
     r"(?P<value>[A-Za-z0-9+/][A-Za-z0-9+/=_-]*"
     r"(?:(?:\r?\n|\\n)[ \t]+[A-Za-z0-9+/][A-Za-z0-9+/=_-]*"
@@ -128,7 +129,9 @@ def _mask_kubeconfig_credentials(text: str) -> str:
         while content_end > 0 and not lines[content_end - 1].strip():
             content_end -= 1
         trailing = "".join(lines[content_end:keep_from])
-        rest = "".join(lines[keep_from:])
+        # The restored remainder can hold a sibling credential block the
+        # outer match swallowed; re.sub never rescans replacement text.
+        rest = _KUBECONFIG_CREDENTIAL_BLOCK.sub(_block, "".join(lines[keep_from:]))
         anchor = f"{props} " if props else ""
         return f"{indent}{dash or ''}{key}: {anchor}'{REDACTED}'\n{trailing}{rest}"
 
@@ -196,6 +199,29 @@ def _credential_values(obj: Any, values=None, seen=None) -> set:
             for token in re.split(r"(?:\r?\n|\\n)[ \t]+", match.group("value")):
                 if len(token) >= 8:
                     values.add(token)
+        # Block scalars carry the value in the body, not inline, so a copy
+        # of it elsewhere survived unless the body tokens are collected.
+        for match in _KUBECONFIG_CREDENTIAL_BLOCK.finditer(obj):
+            for token in match.group("body").split():
+                if len(token) >= 8:
+                    values.add(token)
+        for match in _KUBECONFIG_CREDENTIAL_BLOCK_ESCAPED.finditer(obj):
+            for token in re.findall(r"[A-Za-z0-9+/][A-Za-z0-9+/=_-]{7,}", match.group(0)):
+                if token not in _KUBECONFIG_CREDENTIAL_KEYS:
+                    values.add(token)
+        # A parseable embedded document resolves anchors/aliases and every
+        # quoting form; collect from it too (guarded against re-parsing
+        # the same string through a nested scalar).
+        if id(obj) not in seen:
+            seen.add(id(obj))
+            try:
+                docs = [json.loads(obj)] if obj.lstrip().startswith(("{", "[")) \
+                    else list(yaml.safe_load_all(obj))
+            except (ValueError, yaml.YAMLError):
+                docs = []
+            for doc in docs:
+                if isinstance(doc, (dict, list)):
+                    _credential_values(doc, values, seen)
     return values
 
 
@@ -284,6 +310,27 @@ def redact_secrets(obj: Any, _cache=None, _active=None, _collect=True) -> Any:
     return result
 
 
+def _deep_equal(left: Any, right: Any, seen=None) -> bool:
+    """Graph-aware equality: each container pair is compared once, so a
+    YAML alias-doubling graph does not take exponential time to compare."""
+    if seen is None:
+        seen = set()
+    if isinstance(left, dict) and isinstance(right, dict):
+        if (id(left), id(right)) in seen:
+            return True
+        seen.add((id(left), id(right)))
+        return len(left) == len(right) and all(
+            key in right and _deep_equal(value, right[key], seen)
+            for key, value in left.items())
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        if (id(left), id(right)) in seen:
+            return True
+        seen.add((id(left), id(right)))
+        return len(left) == len(right) and all(
+            _deep_equal(a, b, seen) for a, b in zip(left, right))
+    return type(left) is type(right) and left == right
+
+
 def _redact_parsed(text: str) -> str:
     try:
         if text.lstrip().startswith(("{", "[")):
@@ -294,14 +341,27 @@ def _redact_parsed(text: str) -> str:
             if not isinstance(data, (dict, list)):
                 return text
             redacted = redact_secrets(data)
-            return text if redacted == data else json.dumps(redacted, indent=2)
+            return text if _deep_equal(redacted, data) else json.dumps(redacted, indent=2)
         try:
             docs = list(yaml.safe_load_all(text))
         except yaml.YAMLError:
             return text
         redacted = [redact_secrets(d) if isinstance(d, (dict, list)) else d for d in docs]
-        if redacted == docs:
+        if _deep_equal(redacted, docs):
             return text
+        # Prefer masking the source text: reserializing the whole document
+        # rewrites unrelated scalars (YAML 1.2 `on` comes back `true`).
+        # Only fall back to the dump when the text pass leaves a collected
+        # credential value behind (exotic forms it cannot reach), or a
+        # Secret document needs its data fields redacted.
+        if not any(isinstance(d, dict) and _kind(d) in ("secret", "secretlist")
+                   for d in docs):
+            masked = _mask_kubeconfig_credentials(text)
+            values = _credential_values(docs)
+            tokens = {token for value in values for token in value.split()
+                      if len(token) >= 8}
+            if masked != text and not any(token in masked for token in tokens):
+                return masked
         return yaml.safe_dump_all(redacted, default_flow_style=False, sort_keys=False)
     except (RecursionError, TypeError, ValueError, yaml.YAMLError):
         # Deeply nested or otherwise undumpable documents fall back to the

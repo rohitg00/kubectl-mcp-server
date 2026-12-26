@@ -221,6 +221,38 @@ class TestSecretRedaction:
         recursive = "a: &x\n  client-key-data: LS0ta2V5U0VDUkVULVZBT\n  self: *x\n"
         assert "LS0ta2V5U0VDUkVULVZBT" not in mask_secrets(recursive)
 
+    def test_kubeconfig_review_findings_are_masked(self):
+        # Quoted value on the next line, in text that does not parse.
+        for quote in ("'", '"'):
+            text = ("oops: [unclosed\nuser:\n  client-key-data:\n"
+                    f"    {quote}LS0ta2V5U0VDUkVU{quote}\n  name: kind\n")
+            for out in (mask_secrets(text), redact_secrets({"output": text})["output"]):
+                assert "LS0ta2V5U0VDUkVU" not in out and "name: kind" in out
+        # Sibling credential block restored by the block pass must be masked too.
+        text = ("oops: [unclosed\nusers:\n- client-certificate-data: |-\n"
+                "    DUMMYCERTIFICATE\n  client-key-data: |-\n"
+                "    DUMMYPRIVATEKEY\n  name: kind\n")
+        for out in (mask_secrets(text), redact_secrets({"output": text})["output"]):
+            assert "DUMMYCERTIFICATE" not in out and "DUMMYPRIVATEKEY" not in out
+            assert "name: kind" in out
+        # A copy of a block-scalar credential is scrubbed like an inline one.
+        payload = {"kubeconfig": "client-key-data: |-\n  DUMMYPRIVATEKEY\n",
+                   "copy": "DUMMYPRIVATEKEY"}
+        assert redact_secrets(payload)["copy"] == REDACTED
+        assert "DUMMYPRIVATEKEY" not in mask_secrets(json.dumps(payload))
+
+    def test_kubeconfig_masking_preserves_unrelated_scalars(self):
+        # Whole-document reserialization turned YAML 1.2 `on` into `true`.
+        out = mask_secrets("mode: on\nclient-key-data: LS0ta2V5U0VDUkVU\n")
+        assert "mode: on" in out and "LS0ta2V5U0VDUkVU" not in out
+
+    def test_alias_graph_mentioning_credential_is_not_exponential(self):
+        lines = ["v0: &a0 [ordinary]"] + [
+            f"v{i}: &a{i} [*a{i - 1}, *a{i - 1}]" for i in range(1, 28)]
+        lines.append("note: client-key-data")
+        text = "\n".join(lines) + "\n"
+        assert mask_secrets(text) == text
+
     def test_tokens_are_masked(self):
         jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06YWRtaW4ifQ.c2lnbmF0dXJl"
         assert jwt not in mask_secrets(f"token: {jwt}")
