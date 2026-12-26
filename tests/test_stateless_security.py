@@ -98,6 +98,161 @@ class TestSecretRedaction:
     def test_kind_match_is_case_insensitive(self):
         assert redact_secrets({"kind": "secret", "data": {"k": "dg=="}})["data"] == {"k": REDACTED}
 
+    def test_kubeconfig_client_key_is_masked(self):
+        # kind/vind get-kubeconfig return a full kubeconfig from read-only
+        # tools; it contains no "secret" word, so Secret-kind redaction
+        # alone left the cluster-admin client key in the output.
+        kubeconfig = (
+            "apiVersion: v1\nkind: Config\nusers:\n- name: kind-kind\n"
+            "  user:\n"
+            "    client-certificate-data: LS0tY2VydA==\n"
+            "    client-key-data: LS0ta2V5\n"
+            "clusters:\n- cluster:\n    server: https://127.0.0.1:6443\n"
+        )
+        for text in (kubeconfig, json.dumps({"success": True, "kubeconfig": kubeconfig})):
+            out = mask_secrets(text)
+            assert "LS0ta2V5" not in out and "LS0tY2VydA==" not in out
+            assert REDACTED in out and "https://127.0.0.1:6443" in out
+
+    def test_kubeconfig_credentials_in_structured_result_are_masked(self):
+        out = redact_secrets({"users": [{"user": {"client-key-data": "LS0ta2V5",
+                                                    "client-certificate-data": "LS0tY2VydA=="}}]})
+        assert out["users"][0]["user"] == {"client-key-data": REDACTED,
+                                            "client-certificate-data": REDACTED}
+        out = redact_secrets({"kubeconfig": "client-key-data: LS0ta2V5\n"})
+        assert "LS0ta2V5" not in out["kubeconfig"]
+
+    def test_masked_kubeconfig_stays_parseable(self):
+        # A bare [REDACTED] is a YAML sequence, so kubeconfig readers would
+        # reject the masked document even for the server URL.
+        kubeconfig = (
+            "apiVersion: v1\nkind: Config\nusers:\n- name: kind-kind\n"
+            "  user:\n    client-key-data: LS0ta2V5\n"
+            "clusters:\n- cluster:\n    server: https://127.0.0.1:6443\n"
+        )
+        parsed = yaml.safe_load(mask_secrets(kubeconfig))
+        assert parsed["users"][0]["user"]["client-key-data"] == REDACTED
+        assert parsed["clusters"][0]["cluster"]["server"] == "https://127.0.0.1:6443"
+        envelope = json.loads(mask_secrets(json.dumps({"kubeconfig": kubeconfig})))
+        assert "LS0ta2V5" not in envelope["kubeconfig"]
+
+    def test_kubeconfig_masking_keeps_longer_key_names(self):
+        # Only the exact credential fields are masked; a ConfigMap setting
+        # whose name merely ends with one keeps its value.
+        text = "include-client-certificate-data: enabled\nclient-key-data: LS0ta2V5\n"
+        out = mask_secrets(text)
+        assert "include-client-certificate-data: enabled" in out
+        assert "LS0ta2V5" not in out
+
+    def test_kubeconfig_escaped_and_block_scalar_credentials_are_masked(self):
+        escaped = json.dumps({"kubeconfig": '{"client-key-data":"LS0ta2V5"}'})
+        block = "users:\n- user:\n    client-key-data: |-\n      LS0ta2V5\n    name: kind\n"
+        for text in (escaped, block, json.dumps({"kubeconfig": block})):
+            assert "LS0ta2V5" not in mask_secrets(text)
+            assert "LS0ta2V5" not in redact_secrets(text)
+            assert "LS0ta2V5" not in redact_secrets({"output": text})["output"]
+        assert "name: kind" in mask_secrets(block)
+
+    def test_kubeconfig_credential_masked_in_unparseable_secret_text(self):
+        # Document redaction leaves malformed text unchanged; the credential
+        # pass must still run on it in structured results.
+        text = "Warning: secret configuration\n: not yaml [\nclient-key-data: LS0ta2V5\n"
+        assert "LS0ta2V5" not in redact_secrets({"output": text})["output"]
+        assert "LS0ta2V5" not in redact_secrets(text)
+
+    def test_empty_kubeconfig_credential_does_not_eat_next_field(self):
+        # \s around the separator crossed the newline: an empty value ate
+        # the next field's name, leaving that field's value in the output.
+        text = ("user:\n  client-key-data:\n"
+                "  client-certificate-data: LS0tY2VydA==\n  name: kind\n")
+        for candidate in (text, "oops: [unclosed\n" + text):
+            out = mask_secrets(candidate)
+            assert "LS0tY2VydA==" not in out
+            assert "client-certificate-data" in out and "name: kind" in out
+
+    def test_kubeconfig_credential_yaml_variants_are_masked(self):
+        # Quoted, anchored, tagged, folded and block-scalar forms are all
+        # valid YAML kubeconfigs; each leaked or broke parsing before.
+        key, rest = "LS0ta2V5U0VDUkVULVZBT", "U0VDT05EUEFSVA=="
+        variants = [
+            f"user:\n  client-key-data: '{key}'\n  name: kind\n",
+            f"user:\n  client-key-data: |- # the key\n    {key}\n  name: kind\n",
+            f"user:\n  client-key-data: |-\n    {key}\n\n    {rest}\n  name: kind\n",
+            f'user:\n  "client-key-data": |-\n    {key}\n  name: kind\n',
+            f"user:\n  client-key-data: !!str {key}\n  name: kind\n",
+            f"user:\n  client-key-data: &k {key}\n  other: *k\n",
+            f"user:\n  client-key-data: {key}\n    {rest}\n  name: kind\n",
+            f"users:\n- client-key-data: |-\n    {key}\n  name: kind\n",
+        ]
+        for text in variants:
+            for candidate in (text, "oops: [unclosed\n" + text):
+                out = mask_secrets(candidate)
+                assert key not in out and rest not in out
+                assert "''[REDACTED]''" not in out
+            assert "name: kind" in mask_secrets(text) or "other:" in mask_secrets(text)
+        parsed = yaml.safe_load(mask_secrets(variants[0]))
+        assert parsed["user"] == {"client-key-data": REDACTED, "name": "kind"}
+
+    def test_kubeconfig_credential_escaped_variants_are_masked(self):
+        key, rest = "LS0ta2V5U0VDUkVULVZBT", "U0VDT05EUEFSVA=="
+        kubeconfigs = [
+            f"user:\n  client-key-data: |-\n    {key} \n  name: kind\n",
+            f"user:\n  client-key-data: |- # key\n    {key}\n  name: kind\n",
+            f"user:\n  client-key-data: |-\n    {key}\n\n    {rest}\n  name: kind\n",
+        ]
+        for kubeconfig in kubeconfigs:
+            envelope = json.loads(mask_secrets(json.dumps({"kubeconfig": kubeconfig})))
+            assert key not in envelope["kubeconfig"] and rest not in envelope["kubeconfig"]
+            assert "name: kind" in envelope["kubeconfig"]
+        double = json.dumps({"a": json.dumps(
+            {"kubeconfig": json.dumps({"client-key-data": key})})})
+        assert key not in mask_secrets(double)
+
+    def test_kubeconfig_credential_copies_and_non_string_values_are_masked(self):
+        # An alias/copy of the value, a bytes value, and a tuple container
+        # all kept the credential after the field itself was masked.
+        out = redact_secrets({
+            "client-key-data": b"LS0ta2V5U0VDUkVU",
+            "copy": "LS0ta2V5U0VDUkVU",
+            "items": ({"client-certificate-data": "LS0tY2VydA=="},),
+        })
+        assert out["client-key-data"] == REDACTED and out["copy"] == REDACTED
+        assert out["items"][0]["client-certificate-data"] == REDACTED
+        recursive = "a: &x\n  client-key-data: LS0ta2V5U0VDUkVULVZBT\n  self: *x\n"
+        assert "LS0ta2V5U0VDUkVULVZBT" not in mask_secrets(recursive)
+
+    def test_kubeconfig_review_findings_are_masked(self):
+        # Quoted value on the next line, in text that does not parse.
+        for quote in ("'", '"'):
+            text = ("oops: [unclosed\nuser:\n  client-key-data:\n"
+                    f"    {quote}LS0ta2V5U0VDUkVU{quote}\n  name: kind\n")
+            for out in (mask_secrets(text), redact_secrets({"output": text})["output"]):
+                assert "LS0ta2V5U0VDUkVU" not in out and "name: kind" in out
+        # Sibling credential block restored by the block pass must be masked too.
+        text = ("oops: [unclosed\nusers:\n- client-certificate-data: |-\n"
+                "    DUMMYCERTIFICATE\n  client-key-data: |-\n"
+                "    DUMMYPRIVATEKEY\n  name: kind\n")
+        for out in (mask_secrets(text), redact_secrets({"output": text})["output"]):
+            assert "DUMMYCERTIFICATE" not in out and "DUMMYPRIVATEKEY" not in out
+            assert "name: kind" in out
+        # A copy of a block-scalar credential is scrubbed like an inline one.
+        payload = {"kubeconfig": "client-key-data: |-\n  DUMMYPRIVATEKEY\n",
+                   "copy": "DUMMYPRIVATEKEY"}
+        assert redact_secrets(payload)["copy"] == REDACTED
+        assert "DUMMYPRIVATEKEY" not in mask_secrets(json.dumps(payload))
+
+    def test_kubeconfig_masking_preserves_unrelated_scalars(self):
+        # Whole-document reserialization turned YAML 1.2 `on` into `true`.
+        out = mask_secrets("mode: on\nclient-key-data: LS0ta2V5U0VDUkVU\n")
+        assert "mode: on" in out and "LS0ta2V5U0VDUkVU" not in out
+
+    def test_alias_graph_mentioning_credential_is_not_exponential(self):
+        lines = ["v0: &a0 [ordinary]"] + [
+            f"v{i}: &a{i} [*a{i - 1}, *a{i - 1}]" for i in range(1, 28)]
+        lines.append("note: client-key-data")
+        text = "\n".join(lines) + "\n"
+        assert mask_secrets(text) == text
+
     def test_tokens_are_masked(self):
         jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06YWRtaW4ifQ.c2lnbmF0dXJl"
         assert jwt not in mask_secrets(f"token: {jwt}")
