@@ -35,7 +35,8 @@ LABEL org.opencontainers.image.title="kubectl-mcp-server" \
       org.opencontainers.image.version="${VERSION}"
 
 RUN groupadd --gid 10001 mcp \
- && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/mcp --shell /usr/sbin/nologin mcp
+ && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/mcp --shell /usr/sbin/nologin mcp \
+ && chmod 0711 /home/mcp
 
 COPY --from=tools /usr/local/bin/kubectl /usr/local/bin/helm /usr/local/bin/
 COPY --from=build /wheels /tmp/wheels
