@@ -48,9 +48,48 @@ spec:
             {{- else if eq .Values.safety.mode "confirm" }}
             - --confirm-destructive
             {{- end }}
+          {{- /* Host/Origin protection only allows loopback by default;
+                 in-cluster clients (e.g. kagent) reach the Service by its
+                 cluster DNS name, in any of the usual search-domain forms,
+                 so allow those Hosts or they get HTTP 421. FastMCP strips
+                 the port before matching, so no :<port> forms are needed,
+                 and no wildcards are used. mcp.allowedHosts adds further
+                 names (tunnel/ingress). A literal MCP_ALLOWED_HOSTS entry
+                 in extraEnv is merged into the same env var (rendering it
+                 twice would leave one list to win silently) and rendered
+                 at that entry's position in extraEnv, so a value such as
+                 $(PUBLIC_MCP_HOST) still expands against variables defined
+                 earlier in extraEnv (Kubernetes only expands references to
+                 preceding env vars); the other extraEnv entries keep their
+                 relative order. A valueFrom entry cannot be merged at
+                 render time -- including one paired with an empty literal
+                 value -- so fail loudly instead of dropping either list. */}}
+          {{- $svcName := include "kubectl-mcp-server.fullname" . }}
+          {{- $allowedHosts := list $svcName (printf "%s.%s" $svcName .Release.Namespace) (printf "%s.%s.svc" $svcName .Release.Namespace) (printf "%s.%s.svc.cluster.local" $svcName .Release.Namespace) }}
+          {{- $allowedHosts = concat $allowedHosts (.Values.mcp.allowedHosts | default list) }}
+          {{- $hasExtraAllowedHosts := false }}
+          {{- range (.Values.extraEnv | default list) }}
+          {{- if eq .name "MCP_ALLOWED_HOSTS" }}
+          {{- if or (hasKey . "valueFrom") (not (hasKey . "value")) }}
+          {{- fail "extraEnv MCP_ALLOWED_HOSTS must use a literal value so it can be merged with the Service DNS names; valueFrom cannot be merged at render time -- put extra hostnames in mcp.allowedHosts instead" }}
+          {{- end }}
+          {{- $hasExtraAllowedHosts = true }}
+          {{- range splitList "," (.value | toString) }}
+          {{- $host := trim . }}
+          {{- if $host }}
+          {{- $allowedHosts = append $allowedHosts $host }}
+          {{- end }}
+          {{- end }}
+          {{- end }}
+          {{- end }}
+          {{- $allowedHosts = $allowedHosts | uniq }}
           env:
             - name: MCP_SERVER_HOST
               value: "0.0.0.0"
+            {{- if not $hasExtraAllowedHosts }}
+            - name: MCP_ALLOWED_HOSTS
+              value: {{ $allowedHosts | join "," | quote }}
+            {{- end }}
             - name: MCP_K8S_PROVIDER
               value: in-cluster
             - name: MCP_TOOLSETS
@@ -96,8 +135,21 @@ spec:
             - name: MCP_LOG_FILE
               value: {{ .Values.mcp.logFile | quote }}
             {{- end }}
-            {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
+            {{- /* Render the merged MCP_ALLOWED_HOSTS at its original
+                   extraEnv position (first occurrence; further literal
+                   entries were merged into it above) so dependent-variable
+                   references to earlier extraEnv entries still expand. */}}
+            {{- $mergedRendered := false }}
+            {{- range (.Values.extraEnv | default list) }}
+            {{- if eq .name "MCP_ALLOWED_HOSTS" }}
+            {{- if not $mergedRendered }}
+            - name: MCP_ALLOWED_HOSTS
+              value: {{ $allowedHosts | join "," | quote }}
+            {{- $mergedRendered = true }}
+            {{- end }}
+            {{- else }}
+            {{- toYaml (list .) | nindent 12 }}
+            {{- end }}
             {{- end }}
           ports:
             - name: http

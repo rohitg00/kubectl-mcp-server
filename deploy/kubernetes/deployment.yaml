@@ -41,6 +41,14 @@ spec:
               value: "in-cluster"
             - name: MCP_SERVER_HOST
               value: "0.0.0.0"
+            # Host/Origin protection only allows loopback by default;
+            # in-cluster clients (e.g. the bundled kagent manifests) reach
+            # this Service by its cluster DNS name, in any of the usual
+            # search-domain forms, so allow those Hosts or they get HTTP
+            # 421. FastMCP strips the port before matching, so no :8000
+            # forms are needed. No wildcards.
+            - name: MCP_ALLOWED_HOSTS
+              value: "kubectl-mcp-server,kubectl-mcp-server.kubectl-mcp,kubectl-mcp-server.kubectl-mcp.svc,kubectl-mcp-server.kubectl-mcp.svc.cluster.local"
             # Unauthenticated: restrict callers with a NetworkPolicy, or replace with
             # MCP_AUTH_ENABLED=true + MCP_AUTH_ISSUER=<your IdP>.
             - name: MCP_ALLOW_UNAUTHENTICATED
