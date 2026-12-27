@@ -372,6 +372,12 @@ class MCPServer:
             path=MCP_PATH,
             stateless_http=True,
             show_banner=False,
+            # Without this, FastMCP installs no Host/Origin guard at all and
+            # the allowlists below are a no-op (#100): any Host/Origin is
+            # accepted, defeating the DNS-rebinding defense the README
+            # documents (loopback by default, MCP_ALLOWED_HOSTS/ORIGINS to
+            # widen it).
+            host_origin_protection=True,
             allowed_hosts=_env_list("MCP_ALLOWED_HOSTS"),
             allowed_origins=_env_list("MCP_ALLOWED_ORIGINS"),
         )
@@ -385,6 +391,7 @@ class MCPServer:
             host=host,
             port=port,
             show_banner=False,
+            host_origin_protection=True,
             allowed_hosts=_env_list("MCP_ALLOWED_HOSTS"),
             allowed_origins=_env_list("MCP_ALLOWED_ORIGINS"),
         )

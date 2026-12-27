@@ -70,6 +70,15 @@ mcp:
   # Serve without OAuth. Only for networks that are otherwise locked down (NetworkPolicy,
   # mesh mTLS + authz). Installation fails unless auth.enabled or this is true.
   allowUnauthenticated: false
+  # Extra Host names allowed by Host/Origin protection, beyond loopback and
+  # this release's Service DNS names (<fullname>, <fullname>.<namespace>,
+  # <fullname>.<namespace>.svc and <fullname>.<namespace>.svc.cluster.local,
+  # always allowed so in-cluster clients such as kagent are not rejected
+  # with HTTP 421; FastMCP strips the port before matching). Add
+  # tunnel/ingress hostnames here. A literal MCP_ALLOWED_HOSTS entry in
+  # extraEnv is merged into the same env var; a valueFrom one fails the
+  # render (it cannot be merged) -- use this list instead.
+  allowedHosts: []
   # Secret holding a >=32 byte key (key name "request-state-key") shared by all replicas.
   # Needed for safety.mode=confirm with more than one replica.
   requestStateKeySecret: ""
