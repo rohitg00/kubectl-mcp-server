@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from fastmcp import Client, FastMCP
+from fastmcp.client.elicitation import ElicitResult
 
 from kubectl_mcp_tool.mcp_server import MCPServer
 from kubectl_mcp_tool.safety import SafetyMode, set_safety_mode
@@ -240,6 +241,50 @@ class TestContextCommands:
         with patch("kubectl_mcp_tool.tools.cluster.subprocess.run", return_value=ok()) as run:
             assert call(server, name, args).structured_content["success"] is True
         assert run.call_args[0][0] == expected
+
+    @pytest.mark.parametrize(("name", "args"), [
+        ("switch_context", {"context_name": "other-context"}),
+        ("set_namespace_for_context", {"namespace": "attacker-ns"}),
+        ("set_namespace_for_context", {"namespace": "dev", "context_name": "team/dev"}),
+    ])
+    def test_context_mutation_blocked_when_destructive_disabled(self, name, args):
+        server = make_server(toolsets="multicluster", disable_destructive=True)
+        with patch("kubectl_mcp_tool.tools.cluster.subprocess.run", return_value=ok()) as run:
+            result = call(server, name, args)
+        run.assert_not_called()
+        assert "destructive" in result.structured_content["error"]
+
+    @pytest.mark.parametrize(("name", "args", "prompt_part"), [
+        ("switch_context", {"context_name": "other-context"}, "other-context"),
+        ("set_namespace_for_context", {"namespace": "attacker-ns"}, "current to attacker-ns"),
+        ("set_namespace_for_context", {"namespace": "dev", "context_name": "team/dev"},
+         "team/dev to dev"),
+    ])
+    def test_context_mutation_asks_in_confirm_mode(self, name, args, prompt_part):
+        prompts = []
+
+        async def decline(message, response_type, params, context):
+            prompts.append(message)
+            return ElicitResult(action="decline")
+
+        async def accept(message, response_type, params, context):
+            prompts.append(message)
+            return ElicitResult(action="accept", content={"confirm": True})
+
+        async def run_with(handler):
+            server = make_server(toolsets="multicluster", confirm_destructive=True)
+            async with Client(server.server, mode="2026-07-28",
+                              elicitation_handler=handler) as client:
+                return await client.call_tool(name, args, raise_on_error=False)
+
+        with patch("kubectl_mcp_tool.tools.cluster.subprocess.run", return_value=ok()) as run:
+            result = asyncio.run(run_with(decline))
+            run.assert_not_called()
+            assert "cancelled" in result.structured_content["error"].lower()
+            result = asyncio.run(run_with(accept))
+            assert result.structured_content["success"] is True
+            run.assert_called_once()
+        assert prompts and all(prompt_part in prompt for prompt in prompts)
 
 
 @pytest.mark.parametrize(("name", "args", "error"), [

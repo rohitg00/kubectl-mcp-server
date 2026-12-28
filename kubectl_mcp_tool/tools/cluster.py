@@ -60,6 +60,9 @@ _list_contexts_impl = list_contexts
 
 def register_cluster_tools(server: "FastMCP", non_destructive: bool):
     """Register cluster and context management tools."""
+    from fastmcp import Context
+
+    from kubectl_mcp_tool.elicit import confirm_destructive
 
     @server.tool(
         output_schema=ListContextsResponse.model_json_schema(),
@@ -176,7 +179,7 @@ def register_cluster_tools(server: "FastMCP", non_destructive: bool):
             openWorldHint=True,
         ),
     )
-    def switch_context(context_name: str) -> Dict[str, Any]:
+    async def switch_context(context_name: str, ctx: Context = None) -> Dict[str, Any]:
         """Switch to a different kubectl context (changes default context).
 
         Args:
@@ -188,6 +191,11 @@ def register_cluster_tools(server: "FastMCP", non_destructive: bool):
         """
         if not _valid_context_name(context_name):
             return {"success": False, "error": "Invalid context name"}
+        blocked = await confirm_destructive(
+            ctx, "Switch kubectl context to", context_name
+        )
+        if blocked:
+            return blocked
         try:
             result = subprocess.run(
                 ["kubectl", "config", "use-context", "--", context_name],
@@ -209,9 +217,10 @@ def register_cluster_tools(server: "FastMCP", non_destructive: bool):
             openWorldHint=True,
         ),
     )
-    def set_namespace_for_context(
+    async def set_namespace_for_context(
         namespace: str,
-        context_name: Optional[str] = None
+        context_name: Optional[str] = None,
+        ctx: Context = None
     ) -> Dict[str, Any]:
         """Set the default namespace for a context.
 
@@ -223,6 +232,13 @@ def register_cluster_tools(server: "FastMCP", non_destructive: bool):
             return {"success": False, "error": "Namespace must be a valid DNS label or empty"}
         if context_name and not _valid_context_name(context_name):
             return {"success": False, "error": "Invalid context name"}
+        blocked = await confirm_destructive(
+            ctx,
+            "Set default namespace of kubectl context",
+            f"{context_name or 'current'} to {namespace or '(empty)'}",
+        )
+        if blocked:
+            return blocked
         try:
             cmd = ["kubectl", "config", "set-context", "--namespace", namespace]
             if context_name:
