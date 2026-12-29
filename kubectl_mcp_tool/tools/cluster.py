@@ -19,6 +19,7 @@ from kubectl_mcp_tool.k8s_config import (
     get_active_context,
     _get_kubectl_context_args,
 )
+from kubectl_mcp_tool.safety import SafetyMode, get_safety_mode
 from kubectl_mcp_tool.schemas import GetNodesSummaryResponse, ListContextsResponse
 from kubectl_mcp_tool.structured import structured_response
 
@@ -232,6 +233,33 @@ def register_cluster_tools(server: "FastMCP", non_destructive: bool):
             return {"success": False, "error": "Namespace must be a valid DNS label or empty"}
         if context_name and not _valid_context_name(context_name):
             return {"success": False, "error": "Invalid context name"}
+        if not context_name and get_safety_mode() not in (
+            SafetyMode.READ_ONLY, SafetyMode.DISABLE_DESTRUCTIVE
+        ):
+            # Resolve "current" to a concrete name before asking, and
+            # write to that name explicitly. Confirmation is bound to
+            # the prompt text, so prompting for "current" and letting
+            # kubectl resolve --current at write time would let an
+            # approval given for one context land on another if the
+            # active context changed while the prompt was pending.
+            # Asking kubectl itself keeps this on the same kubeconfig
+            # (including merged KUBECONFIG path lists) that the write
+            # will modify. Blocked modes skip this so they run nothing.
+            try:
+                resolved = subprocess.run(
+                    ["kubectl", "config", "current-context"],
+                    capture_output=True, text=True, timeout=10,
+                )
+            except Exception as e:
+                logger.error(f"Error resolving current context: {e}")
+                return {"success": False, "error": str(e)}
+            context_name = resolved.stdout.strip()
+            if resolved.returncode != 0 or not _valid_context_name(context_name):
+                return {
+                    "success": False,
+                    "error": resolved.stderr.strip()
+                    or "No current kubectl context to set a namespace on",
+                }
         blocked = await confirm_destructive(
             ctx,
             "Set default namespace of kubectl context",

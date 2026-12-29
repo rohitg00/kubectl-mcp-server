@@ -234,11 +234,17 @@ class TestContextCommands:
         ("set_namespace_for_context", {"namespace": "dev-apps", "context_name": "team/dev"},
          ["kubectl", "config", "set-context", "--namespace", "dev-apps", "--", "team/dev"]),
         ("set_namespace_for_context", {"namespace": ""},
-         ["kubectl", "config", "set-context", "--namespace", "", "--current"]),
+         ["kubectl", "config", "set-context", "--namespace", "", "--", "dev"]),
     ])
     def test_context_command(self, name, args, expected):
         server = make_server(toolsets="multicluster")
-        with patch("kubectl_mcp_tool.tools.cluster.subprocess.run", return_value=ok()) as run:
+
+        def fake_run(cmd, **kwargs):
+            if cmd == ["kubectl", "config", "current-context"]:
+                return ok("dev\n")
+            return ok()
+
+        with patch("kubectl_mcp_tool.tools.cluster.subprocess.run", side_effect=fake_run) as run:
             assert call(server, name, args).structured_content["success"] is True
         assert run.call_args[0][0] == expected
 
@@ -256,7 +262,7 @@ class TestContextCommands:
 
     @pytest.mark.parametrize(("name", "args", "prompt_part"), [
         ("switch_context", {"context_name": "other-context"}, "other-context"),
-        ("set_namespace_for_context", {"namespace": "attacker-ns"}, "current to attacker-ns"),
+        ("set_namespace_for_context", {"namespace": "attacker-ns"}, "dev to attacker-ns"),
         ("set_namespace_for_context", {"namespace": "dev", "context_name": "team/dev"},
          "team/dev to dev"),
     ])
@@ -277,14 +283,64 @@ class TestContextCommands:
                               elicitation_handler=handler) as client:
                 return await client.call_tool(name, args, raise_on_error=False)
 
-        with patch("kubectl_mcp_tool.tools.cluster.subprocess.run", return_value=ok()) as run:
+        def fake_run(cmd, **kwargs):
+            if cmd == ["kubectl", "config", "current-context"]:
+                return ok("dev\n")
+            return ok()
+
+        with patch("kubectl_mcp_tool.tools.cluster.subprocess.run", side_effect=fake_run) as run:
             result = asyncio.run(run_with(decline))
-            run.assert_not_called()
+            # Resolving the current context is read-only; the mutation
+            # itself must not run on a declined prompt.
+            assert all(c[0][0] == ["kubectl", "config", "current-context"]
+                       for c in run.call_args_list)
             assert "cancelled" in result.structured_content["error"].lower()
+            run.reset_mock()
             result = asyncio.run(run_with(accept))
             assert result.structured_content["success"] is True
-            run.assert_called_once()
+            mutations = [c[0][0] for c in run.call_args_list
+                         if c[0][0] != ["kubectl", "config", "current-context"]]
+            assert len(mutations) == 1
         assert prompts and all(prompt_part in prompt for prompt in prompts)
+
+    def test_namespace_approval_does_not_follow_context_switch(self):
+        # Approval is bound to the prompt text. If the active context
+        # changes between the prompt and the stateless retry, the old
+        # approval must not write to the new context: the tool has to
+        # ask again naming the new context.
+        prompts = []
+        answers = iter([
+            ElicitResult(action="accept", content={"confirm": True}),
+            ElicitResult(action="decline"),
+        ])
+
+        async def handler(message, response_type, params, context):
+            prompts.append(message)
+            return next(answers)
+
+        async def run_tool():
+            server = make_server(toolsets="multicluster", confirm_destructive=True)
+            async with Client(server.server, mode="2026-07-28",
+                              elicitation_handler=handler) as client:
+                return await client.call_tool(
+                    "set_namespace_for_context", {"namespace": "team-a"},
+                    raise_on_error=False)
+
+        active = iter(["dev\n", "prod\n", "prod\n"])
+
+        def fake_run(cmd, **kwargs):
+            if cmd == ["kubectl", "config", "current-context"]:
+                return ok(next(active))
+            return ok()
+
+        with patch("kubectl_mcp_tool.tools.cluster.subprocess.run", side_effect=fake_run) as run:
+            result = asyncio.run(run_tool())
+        assert "cancelled" in result.structured_content["error"].lower()
+        assert any("dev to team-a" in p for p in prompts)
+        assert any("prod to team-a" in p for p in prompts)
+        mutations = [c[0][0] for c in run.call_args_list
+                     if "set-context" in c[0][0]]
+        assert mutations == []
 
 
 @pytest.mark.parametrize(("name", "args", "error"), [
