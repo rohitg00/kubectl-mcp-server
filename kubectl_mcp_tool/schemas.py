@@ -36,11 +36,16 @@ class GetPodEventsResponse(BaseModel):
     events: List[EventItem]
 
 
+# The seven response models used as a tool output_schema below give their
+# data fields defaults and carry an optional error, so the
+# {"success": False, "error": ...} answers the tools return on failure
+# also conform to the declared schema (see issue #115).
 class CheckPodHealthResponse(BaseModel):
     success: bool
-    context: str
-    phase: str
-    conditions: List[str]
+    context: str = ""
+    phase: str = ""
+    conditions: List[str] = []
+    error: Optional[str] = None
 
 
 class DeploymentItem(BaseModel):
@@ -125,15 +130,17 @@ class NodesSummary(BaseModel):
 
 class GetNodesSummaryResponse(BaseModel):
     success: bool
-    context: str
-    summary: NodesSummary
+    context: str = ""
+    summary: Optional[NodesSummary] = None
+    error: Optional[str] = None
 
 
 class ListContextsResponse(BaseModel):
     success: bool
-    contexts: List[Any]
-    active_context: str
-    total: int
+    contexts: List[Any] = []
+    active_context: str = ""
+    total: int = 0
+    error: Optional[str] = None
 
 
 class IngressBackend(BaseModel):
@@ -211,11 +218,12 @@ class NetworkPolicyItem(BaseModel):
 
 class AnalyzeNetworkPoliciesResponse(BaseModel):
     success: bool
-    context: str
-    totalPolicies: int
-    protectedNamespaces: List[str]
-    unprotectedNamespaces: List[str]
-    policies: List[NetworkPolicyItem]
+    context: str = ""
+    totalPolicies: int = 0
+    protectedNamespaces: List[str] = []
+    unprotectedNamespaces: List[str] = []
+    policies: List[NetworkPolicyItem] = []
+    error: Optional[str] = None
 
 
 class RBACRuleItem(BaseModel):
@@ -238,20 +246,23 @@ class GetRBACRolesResponse(BaseModel):
 
 class HelmListResponse(BaseModel):
     success: bool
-    context: str
-    releases: List[Dict[str, Any]]
-    count: int
+    context: str = ""
+    releases: List[Dict[str, Any]] = []
+    count: int = 0
+    error: Optional[str] = None
 
 
 class HelmStatusResponse(BaseModel):
     success: bool
-    context: str
-    status: Dict[str, Any]
+    context: str = ""
+    status: Dict[str, Any] = {}
+    error: Optional[str] = None
 
 
 class GetCostAnalysisResponse(BaseModel):
     success: bool
-    context: str
-    note: str
-    byNamespace: Any
-    topWorkloads: List[Dict[str, Any]]
+    context: str = ""
+    note: str = ""
+    byNamespace: Any = None
+    topWorkloads: List[Dict[str, Any]] = []
+    error: Optional[str] = None
