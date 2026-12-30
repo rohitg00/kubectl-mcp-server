@@ -456,3 +456,34 @@ class TestGetCostAnalysisResponse:
         result = structured_response(data, GetCostAnalysisResponse)
         assert result["note"].startswith("Cost estimates")
         assert len(result["topWorkloads"]) == 1
+
+
+class TestErrorAnswersConformToOutputSchema:
+    """Issue #115: tools declaring an output_schema return
+    {"success": False, "error": ...} on failure, so that shape must
+    validate against every model used as an output_schema."""
+
+    OUTPUT_SCHEMA_MODELS = [
+        CheckPodHealthResponse,
+        AnalyzeNetworkPoliciesResponse,
+        HelmListResponse,
+        HelmStatusResponse,
+        GetCostAnalysisResponse,
+        ListContextsResponse,
+        GetNodesSummaryResponse,
+    ]
+
+    @pytest.mark.parametrize("model", OUTPUT_SCHEMA_MODELS)
+    def test_error_answer_validates(self, model):
+        result = structured_response(
+            {"success": False, "error": "Helm is not available on this system"},
+            model,
+        )
+        assert result["success"] is False
+        assert result["error"] == "Helm is not available on this system"
+
+    @pytest.mark.parametrize("model", OUTPUT_SCHEMA_MODELS)
+    def test_error_is_in_declared_schema_and_data_not_required(self, model):
+        schema = model.model_json_schema()
+        assert "error" in schema["properties"]
+        assert schema.get("required") == ["success"]
