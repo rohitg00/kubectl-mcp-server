@@ -202,7 +202,13 @@ def register_helm_tools(
             values: Values to override
             context: Kubernetes context to use (optional, uses current context if not specified)
         """
-        blocked = await confirm_destructive(ctx, "Upgrade Helm release", name, namespace)
+        operation = f"Upgrade Helm release to chart {chart}"
+        if repo:
+            operation += f" (adding repo {repo})"
+        if values:
+            operation += f" with values {json.dumps(values, sort_keys=True, default=str)}"
+        operation += f" on context '{context}'" if context else " on the current context"
+        blocked = await confirm_destructive(ctx, operation, name, namespace)
         if blocked:
             return blocked
         if not check_helm_fn():

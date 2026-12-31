@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import subprocess
 import shlex
@@ -5,6 +6,7 @@ import tempfile
 import os
 from typing import Any, Dict, List, Optional
 
+import yaml
 from mcp.types import ToolAnnotations
 
 from kubectl_mcp_tool.k8s_config import _get_kubectl_context_args
@@ -80,6 +82,44 @@ def validate_generic_command(parts: List[str]) -> Optional[str]:
     return None
 
 
+def _apply_prompt_resource(manifest: str, namespace: Optional[str], context: str) -> str:
+    """Describe exactly what kubectl_apply would apply, for the confirm prompt.
+
+    The prompt is what the user approves (and, on modern connections, what
+    the approval digest is computed from), so it must name the target
+    context and the objects in the manifest, not just the namespace: a
+    manifest can hold cluster-scoped objects that -n does not limit.
+    Long manifests are excerpted, with a sha256 of the full text so two
+    manifests that differ past the excerpt still prompt differently.
+    """
+    objects = []
+    try:
+        docs = [d for d in yaml.safe_load_all(manifest) if isinstance(d, dict)]
+    except yaml.YAMLError:
+        docs = []
+    for doc in docs:
+        # A malformed manifest (e.g. metadata as a string or list) must
+        # still prompt with the excerpt and digest below, not crash here:
+        # treat non-dict metadata as absent and stringify the fields.
+        metadata = doc.get("metadata")
+        if not isinstance(metadata, dict):
+            metadata = {}
+        kind = doc.get("kind")
+        name = metadata.get("name")
+        label = f"{'?' if kind is None else str(kind)}/{'?' if name is None else str(name)}"
+        obj_namespace = metadata.get("namespace")
+        if obj_namespace is not None and obj_namespace != "":
+            label += f" (namespace {obj_namespace!s})"
+        objects.append(label)
+    target = f"context '{context}'" if context else "the current context"
+    excerpt = manifest if len(manifest) <= 4000 else manifest[:4000] + "\n... [truncated]"
+    digest = hashlib.sha256(manifest.encode()).hexdigest()[:16]
+    return (
+        f"{', '.join(objects) or 'unparsed manifest'} on {target} "
+        f"(manifest sha256:{digest}):\n{excerpt}"
+    )
+
+
 def register_operations_tools(server: "FastMCP", non_destructive: bool):
     """Register kubectl operations tools (apply, describe, patch, etc.)."""
     from fastmcp import Context
@@ -102,7 +142,9 @@ def register_operations_tools(server: "FastMCP", non_destructive: bool):
             namespace: Target namespace
             context: Kubernetes context to use (optional, uses current context if not specified)
         """
-        blocked = await confirm_destructive(ctx, "Apply manifest", f"in {namespace}", namespace)
+        blocked = await confirm_destructive(
+            ctx, "Apply manifest", _apply_prompt_resource(manifest, namespace, context), namespace
+        )
         if blocked:
             return blocked
         temp_path = None
