@@ -84,14 +84,15 @@ async def test_apply_and_upgrade_prompts_carry_the_arguments():
         ("kind: ConfigMap\nmetadata: oops\n", "ConfigMap/?"),
         ("kind: ConfigMap\nmetadata: [a, b]\n", "ConfigMap/?"),
         ("kind: ConfigMap\nmetadata: 42\n", "ConfigMap/?"),
-        # Non-string kind/name/namespace are stringified.
+        # Non-string scalar kind/name/namespace are stringified; container
+        # values are named by type so the label stays bounded.
         (
             "kind: 123\nmetadata: {name: [x, y], namespace: 456}\n",
-            "123/['x', 'y'] (namespace 456)",
+            "123/<list> (namespace 456)",
         ),
         (
             "kind: ConfigMap\nmetadata: {name: app, namespace: {a: 1}}\n",
-            "ConfigMap/app (namespace {'a': 1})",
+            "ConfigMap/app (namespace <dict>)",
         ),
         # Unparsable YAML still prompts as an unparsed manifest.
         ("kind: [unclosed\n", "unparsed manifest"),
@@ -115,3 +116,43 @@ def test_malformed_manifests_prompt_differently():
         "kind: ConfigMap\nmetadata: different\n", "default", ""
     )
     assert first != second
+
+
+def test_apply_prompt_survives_date_like_strings():
+    # PyYAML raises ValueError for 2026-02-30; Kubernetes takes it as a
+    # ConfigMap string, so the prompt must not fail the apply.
+    manifest = (
+        "kind: ConfigMap\nmetadata: {name: x}\n"
+        "data: {billingDay: 2026-02-30}\n"
+    )
+    prompt = operations._apply_prompt_resource(manifest, "default", "")
+    assert "unparsed manifest" in prompt and manifest in prompt
+
+
+def test_apply_prompt_names_list_items():
+    manifest = (
+        "kind: List\nitems:\n"
+        "- {kind: ConfigMap, metadata: {name: a}}\n"
+        "- {kind: Service, metadata: {name: hidden-svc}}\n"
+    )
+    prompt = operations._apply_prompt_resource(manifest, "default", "")
+    assert "ConfigMap/a" in prompt and "Service/hidden-svc" in prompt
+
+
+def test_apply_prompt_redacts_secret_values():
+    manifest = (
+        "kind: Secret\nmetadata: {name: creds}\n"
+        "stringData: {password: hunter2}\ndata: {token: c2VjcmV0}\n"
+    )
+    prompt = operations._apply_prompt_resource(manifest, "default", "")
+    assert "Secret/creds" in prompt
+    assert "hunter2" not in prompt and "c2VjcmV0" not in prompt
+    assert "<redacted>" in prompt
+
+
+def test_apply_prompt_label_is_bounded():
+    manifest = "kind: ConfigMap\nmetadata: {name: [" + ", ".join(
+        "'x'" for _ in range(10000)
+    ) + "]}\n"
+    prompt = operations._apply_prompt_resource(manifest, "default", "")
+    assert len(prompt.split("\n")[0]) < 200
