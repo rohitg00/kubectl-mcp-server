@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import subprocess
 import shlex
@@ -5,6 +6,7 @@ import tempfile
 import os
 from typing import Any, Dict, List, Optional
 
+import yaml
 from mcp.types import ToolAnnotations
 
 from kubectl_mcp_tool.k8s_config import _get_kubectl_context_args
@@ -80,6 +82,119 @@ def validate_generic_command(parts: List[str]) -> Optional[str]:
     return None
 
 
+def _prompt_field(value: Any) -> str:
+    """Render a kind/name/namespace for the prompt, bounded in size.
+
+    Only scalars are shown; a container (a malformed manifest can put a
+    huge list or dict in metadata.name) is named by type, so building the
+    label never stringifies an unbounded value.
+    """
+    if value is None:
+        return "?"
+    if isinstance(value, str):
+        return value[:100] + ("..." if len(value) > 100 else "")
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    return f"<{type(value).__name__}>"
+
+
+def _prompt_objects(docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Flatten Kubernetes List wrappers into the objects they contain.
+
+    kubectl applies the items, so the prompt must name them, not just the
+    wrapper. Bounded so a manifest with very many items cannot build an
+    unbounded prompt; the caller reports how many were left out.
+    """
+    objects: List[Dict[str, Any]] = []
+
+    def visit(doc: Dict[str, Any]) -> None:
+        items = doc.get("items")
+        kind = doc.get("kind")
+        if isinstance(items, list) and isinstance(kind, str) and kind.endswith("List"):
+            for item in items:
+                if isinstance(item, dict):
+                    visit(item)
+        else:
+            objects.append(doc)
+
+    for doc in docs:
+        visit(doc)
+    return objects
+
+
+def _redact_secrets(doc: Any) -> Any:
+    """Copy a parsed manifest with Secret data/stringData values removed."""
+    if isinstance(doc, dict):
+        if doc.get("kind") == "Secret":
+            return {
+                key: (
+                    {name: "<redacted>" for name in value}
+                    if key in ("data", "stringData") and isinstance(value, dict)
+                    else _redact_secrets(value)
+                )
+                for key, value in doc.items()
+            }
+        return {key: _redact_secrets(value) for key, value in doc.items()}
+    if isinstance(doc, list):
+        return [_redact_secrets(item) for item in doc]
+    return doc
+
+
+def _apply_prompt_resource(manifest: str, namespace: Optional[str], context: str) -> str:
+    """Describe exactly what kubectl_apply would apply, for the confirm prompt.
+
+    The prompt is what the user approves (and, on modern connections, what
+    the approval digest is computed from), so it must name the target
+    context and the objects in the manifest, not just the namespace: a
+    manifest can hold cluster-scoped objects that -n does not limit.
+    Long manifests are excerpted, with a sha256 of the full text so two
+    manifests that differ past the excerpt still prompt differently.
+    Secret values are never shown: the excerpt is rebuilt from the parsed
+    manifest with data/stringData redacted when a Secret is present.
+    """
+    try:
+        docs = [d for d in yaml.safe_load_all(manifest) if isinstance(d, dict)]
+    except (yaml.YAMLError, ValueError):
+        # PyYAML raises ValueError, not YAMLError, for a plain scalar it
+        # resolves as a timestamp but cannot construct (2026-02-30), which
+        # Kubernetes accepts as a ConfigMap string. Prompt unparsed
+        # instead of failing the apply before confirmation.
+        docs = []
+    objects = _prompt_objects(docs)
+    labels = []
+    for doc in objects[:50]:
+        # A malformed manifest (e.g. metadata as a string or list) must
+        # still prompt with the excerpt and digest below, not crash here:
+        # treat non-dict metadata as absent.
+        metadata = doc.get("metadata")
+        if not isinstance(metadata, dict):
+            metadata = {}
+        label = f"{_prompt_field(doc.get('kind'))}/{_prompt_field(metadata.get('name'))}"
+        obj_namespace = metadata.get("namespace")
+        if obj_namespace is not None and obj_namespace != "":
+            label += f" (namespace {_prompt_field(obj_namespace)})"
+        labels.append(label)
+    if len(objects) > 50:
+        labels.append(f"... and {len(objects) - 50} more")
+    target = f"context '{context}'" if context else "the current context"
+    if any(doc.get("kind") == "Secret" for doc in objects):
+        excerpt = yaml.safe_dump_all(
+            [_redact_secrets(doc) for doc in docs], sort_keys=False
+        )
+    elif not docs and "kind: Secret" in manifest:
+        # Unparsed, so the values cannot be redacted reliably; the digest
+        # still distinguishes this manifest from any other.
+        excerpt = "[excerpt omitted: unparsed manifest may contain Secret values]"
+    else:
+        excerpt = manifest
+    if len(excerpt) > 4000:
+        excerpt = excerpt[:4000] + "\n... [truncated]"
+    digest = hashlib.sha256(manifest.encode()).hexdigest()[:16]
+    return (
+        f"{', '.join(labels) or 'unparsed manifest'} on {target} "
+        f"(manifest sha256:{digest}):\n{excerpt}"
+    )
+
 def register_operations_tools(server: "FastMCP", non_destructive: bool):
     """Register kubectl operations tools (apply, describe, patch, etc.)."""
     from fastmcp import Context
@@ -102,7 +217,9 @@ def register_operations_tools(server: "FastMCP", non_destructive: bool):
             namespace: Target namespace
             context: Kubernetes context to use (optional, uses current context if not specified)
         """
-        blocked = await confirm_destructive(ctx, "Apply manifest", f"in {namespace}", namespace)
+        blocked = await confirm_destructive(
+            ctx, "Apply manifest", _apply_prompt_resource(manifest, namespace, context), namespace
+        )
         if blocked:
             return blocked
         temp_path = None
